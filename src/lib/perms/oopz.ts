@@ -63,6 +63,8 @@ function hasAnyRole(a: GuildAccess, allowed: readonly number[]): boolean {
 
 export function oopzGuildCaps(a: GuildAccess): GuildCaps {
   return {
+    canCreateInvite: true,
+    manageInvites: false,
     manageCategories: hasOopzPrivilege(a, OopzPrivilege.MANAGE_GROUP),
     manageChannels: hasOopzPrivilege(a, OopzPrivilege.MANAGE_CHANNEL),
     manageRoles: a.master,
@@ -112,6 +114,7 @@ export function oopzChannelCaps(a: GuildAccess, ch: ChannelPermNode): ChannelCap
     : "none";
   return {
     canView,
+    canCreateInvite: (ch.type !== "unknown" || Boolean(ch.article)) && canView,
     canSend,
     canUpload: canSend,
     canReact: canView,
@@ -135,6 +138,7 @@ export function oopzCategoryCaps(a: GuildAccess, grp: CategoryPermNode): Channel
   const manage = !grp.loose && hasOopzPrivilege(a, OopzPrivilege.MANAGE_GROUP);
   return {
     canView: true,
+    canCreateInvite: false,
     canSend: false,
     canUpload: false,
     canReact: false,

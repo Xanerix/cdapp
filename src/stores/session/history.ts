@@ -1,4 +1,5 @@
 import { api } from "../../lib/api";
+import { hydrateChannelInviteEmbeds, mergeEmbedLists } from "../inviteCache";
 import type { History, Message } from "../types";
 import { currentChannelId } from "../ui";
 import { toMessage } from "./convert";
@@ -59,8 +60,16 @@ export function freshen(local: Message[], fetched: Message[]): Message[] {
   return local.map((m) => {
     const f = by.get(m.id);
     if (!f) return m;
+    const embeds = f.embeds?.length
+      ? m.embeds?.length
+        ? mergeEmbedLists(m.embeds, f.embeds)
+        : f.embeds
+      : m.content === f.content
+        ? m.embeds
+        : f.embeds;
     return {
       ...f,
+      ...(embeds ? { embeds } : {}),
       pending: m.pending,
       content: m.pending === "editing" ? m.content : f.content,
       quote: m.quote?.gone ? m.quote : f.quote,
@@ -108,6 +117,7 @@ export async function firstLoad(channelId: string) {
     const cur = session.messages[channelId] ?? [];
     setSession("messages", channelId, mergeMessages(freshen(cur, fetched), loading.get(channelId) ?? [], fetched));
     patchHistory(channelId, { end: page.end, loading: false });
+    hydrateChannelInviteEmbeds(channelId, session.messages[channelId] ?? [], platform);
   } catch (e) {
     if (gen !== platformGen(platform)) return;
     if (isUnjoinedKookVoice(channelId)) {
@@ -168,6 +178,7 @@ export async function refreshLatest(channelId: string): Promise<boolean> {
     setSession("messages", channelId, (l) => mergeMessages(got, l.filter((x) => !known.has(x.id))));
     patchHistory(channelId, { end: false, failed: false });
   }
+  hydrateChannelInviteEmbeds(channelId, session.messages[channelId] ?? [], platform);
   return true;
 }
 
@@ -188,7 +199,10 @@ export async function loadOlder(channelId: string) {
     if (lg !== genOf(channelId)) return patchHistory(channelId, { loading: false });
     const fetched = settleFetched(channelId, page.items.map(toMessage));
     const fresh = fetched.filter((m) => !session.messages[channelId].some((x) => x.id === m.id));
-    if (fresh.length) setSession("messages", channelId, (l) => mergeMessages(fresh, l));
+    if (fresh.length) {
+      setSession("messages", channelId, (l) => mergeMessages(fresh, l));
+      hydrateChannelInviteEmbeds(channelId, fresh, platform);
+    }
     patchHistory(channelId, { end: page.end || fresh.length === 0, loading: false });
   } catch {
     if (gen === platformGen(platform)) patchHistory(channelId, { failed: !isUnjoinedKookVoice(channelId) && lg === genOf(channelId), loading: false });
@@ -213,6 +227,7 @@ export async function loadNewer(channelId: string) {
       held.delete(channelId);
       patchHistory(channelId, { newer: false });
     } else setSession("messages", channelId, (l) => mergeMessages(l, fetched));
+    hydrateChannelInviteEmbeds(channelId, session.messages[channelId] ?? [], platform);
   } catch (e) {
     if (gen === platformGen(platform) && currentChannelId() === channelId) report(e);
   } finally {
@@ -315,6 +330,7 @@ export async function jumpTo(channelId: string, id: string | undefined): Promise
         held.delete(channelId);
       }
     }
+    hydrateChannelInviteEmbeds(channelId, session.messages[channelId] ?? [], platform);
     return focus();
   } catch (e) {
     if (stale()) return "stale";
@@ -326,12 +342,29 @@ export async function jumpTo(channelId: string, id: string | undefined): Promise
 export function append(channelId: string, m: Message) {
   if (denied(channelId)) return;
   const buffer = loading.get(channelId);
-  if (buffer && !buffer.some((x) => x.id === m.id)) buffer.push(m);
+  if (buffer) {
+    const bi = buffer.findIndex((x) => x.id === m.id);
+    if (bi < 0) buffer.push(m);
+    else if (m.embeds?.length) {
+      buffer[bi] = { ...buffer[bi]!, embeds: mergeEmbedLists(buffer[bi]!.embeds, m.embeds) };
+    }
+  }
   if (!session.messages[channelId]) return;
-  if (session.messages[channelId].some((x) => x.id === m.id)) return;
+  const existingIdx = session.messages[channelId].findIndex((x) => x.id === m.id);
+  if (existingIdx >= 0) {
+    if (m.embeds?.length) {
+      const merged = mergeEmbedLists(session.messages[channelId][existingIdx]?.embeds, m.embeds);
+      setSession("messages", channelId, existingIdx, "embeds", merged);
+    }
+    return;
+  }
   if (session.history[channelId]?.newer) {
     const h = held.get(channelId) ?? [];
-    if (!h.some((x) => x.id === m.id)) h.push(m);
+    const hi = h.findIndex((x) => x.id === m.id);
+    if (hi < 0) h.push(m);
+    else if (m.embeds?.length) {
+      h[hi] = { ...h[hi]!, embeds: mergeEmbedLists(h[hi]!.embeds, m.embeds) };
+    }
     held.set(channelId, h);
     return;
   }

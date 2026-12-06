@@ -56,7 +56,7 @@ export const [session, setSession] = createStore<State>({
 
 export const report = (e: unknown) => setSession("error", errorText(e));
 
-export const st = { account: 0, oopzAccount: 0, oopzLoadedUid: "", epoch: 0 };
+export const st = { account: 0, oopzAccount: 0, oopzLoggingOutGen: -1, oopzLoadedUid: "", epoch: 0 };
 export const accountGen = () => st.account;
 export const platformGen = (p: Platform) => (p === "oopz" ? st.oopzAccount : st.account);
 
@@ -113,7 +113,8 @@ export function categoryById(categoryId: string): { guildId: string; group: Grou
 export const guildPlatform = (guildId: string): Platform => guildById(guildId)?.platform ?? "kook";
 export const channelPlatform = (channelId: string): Platform => guildOfAny(channelId)?.platform ?? "kook";
 export const dualLoggedIn = () => Boolean(session.me && session.oopz);
-export const scopedPlatform = (p: Platform): Platform | undefined => (p === "oopz" || dualLoggedIn() ? p : undefined);
+export const scopedPlatform = (p: Platform): Platform | undefined =>
+  p === "oopz" || Boolean(session.me && (session.oopz || st.oopzLoggingOutGen === st.oopzAccount)) ? p : undefined;
 export const platformMeId = (p: Platform): string | undefined => (p === "oopz" ? session.oopz?.uid : session.me?.id);
 export const platformMeUser = (p: Platform): User | undefined => {
   if (p === "kook") return session.me ?? undefined;
@@ -156,3 +157,5 @@ export function guildOfAny(channelId: string) {
 export const dmKey = (code: string) => `dm:${code}`;
 export const isDmKey = (k: string) => k.startsWith("dm:");
 export const dmUserKey = (userId: string, platform: Platform = "kook") => (platform === "oopz" ? `oopz:${userId}` : userId);
+export const dmLatestMsg = new Map<string, Message>();
+export const dmUnreadIds = new Map<string, Set<string>>();

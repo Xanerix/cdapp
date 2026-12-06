@@ -1,9 +1,11 @@
 import type { ChannelDto, LiveInfo, Raw } from "../../lib/api";
 import type { Channel, Group, Message, Quote, Reaction, User, VoiceUser } from "../types";
 import { parse as parseKmd, toPlain, type Names } from "../../lib/kmarkdown";
+import { parseStandaloneInviteText } from "../../lib/inviteLink";
 import {
   cardPlainText, isText, itemPlainText, Kind, label, parseCards, parseEmbeds,
   parseInteractRes, parseItemMeta, parseOopzAttachments, parseOopzStickers, toAttachment,
+  type Embed,
 } from "../../lib/content";
 import { channelById, session, setSession } from "./state";
 
@@ -81,12 +83,24 @@ export function plainContent(
   content: string,
   attachment?: Message["attachment"],
   item?: Message["item"],
-  opts?: { sticker?: boolean; oopz?: boolean },
+  opts?: { sticker?: boolean; oopz?: boolean; embeds?: Embed[] },
+  embedsArg?: Embed[],
 ): string {
   if (type === Kind.CARD) return cardPlainText(content, names);
   if (type === Kind.ITEM) return itemPlainText(content, item, session.me?.id, names);
   const l = label(type, attachment, opts?.sticker);
   if (l) return l;
+  const embeds = opts?.embeds ?? embedsArg;
+  const oopzInv = embeds?.find(
+    (e): e is Extract<Embed, { t: "oopz-invite" }> => e.t === "oopz-invite",
+  );
+  if (oopzInv) return (oopzInv.name ? `[域邀请] ${oopzInv.name}` : "[域邀请]").slice(0, 200);
+  const kookInv = embeds?.find(
+    (e): e is Extract<Embed, { t: "kook-invite" }> => e.t === "kook-invite",
+  );
+  if (kookInv) return (kookInv.name ? `[服务器邀请] ${kookInv.name}` : "[服务器邀请]").slice(0, 200);
+  const solo = parseStandaloneInviteText(content);
+  if (solo) return solo.platform === "oopz" ? "[域邀请]" : "[服务器邀请]";
   return toPlain(parseKmd(content.slice(0, 2000), { oopz: opts?.oopz }), names);
 }
 
@@ -139,15 +153,21 @@ export function toQuote(q: Raw | undefined | null, platformHint?: Message["platf
   const sticker = Boolean(q.sticker);
   const platform = q.platform === "oopz" ? "oopz" : q.platform === "kook" ? "kook" : platformHint;
   const item = type === Kind.ITEM ? parseItemMeta(q.kmarkdown?.item_part, content) : undefined;
+  const embeds = parseEmbeds(q.embeds);
   return {
     id: id ? String(id) : undefined,
     authorId: author.id || undefined,
     author: author.name,
     type,
     content,
-    text: plainContent(type, content, toAttachment(q.attachments), item, { sticker, oopz: platform === "oopz" }),
+    text: plainContent(type, content, toAttachment(q.attachments), item, {
+      sticker,
+      oopz: platform === "oopz",
+      embeds,
+    }),
     ...(sticker ? { sticker: true } : {}),
     ...(item ? { item } : {}),
+    ...(embeds ? { embeds } : {}),
     ...(platform ? { platform } : {}),
   };
 }

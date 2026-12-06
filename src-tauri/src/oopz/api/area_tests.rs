@@ -5,7 +5,9 @@ use super::area::validate_public_cdn_url;
 use super::{APP_VERSION_NUMBER, OopzApi};
 use crate::error::AppError;
 
-async fn read_request(sock: &mut tokio::net::TcpStream) -> (String, String, Option<Value>) {
+pub(super) async fn read_request(
+    sock: &mut tokio::net::TcpStream,
+) -> (String, String, Option<Value>) {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let header_end = loop {

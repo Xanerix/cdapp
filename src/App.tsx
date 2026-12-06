@@ -1,6 +1,6 @@
 import { Match, Show, Switch, createEffect, on, onCleanup, onMount, untrack } from "solid-js";
 import { DM_VIEW, ui } from "./stores/ui";
-import { boot, diag, pwPrompt, readCurrent, refreshAccess, session, setSession, skipRestore } from "./stores/session";
+import { boot, cancelPassword, diag, pwPrompt, readCurrent, refreshAccess, session, setSession, skipRestore } from "./stores/session";
 import GuildBar from "./components/layout/GuildBar";
 import ChannelSidebar from "./components/layout/ChannelSidebar";
 import ChatPane from "./components/layout/ChatPane";
@@ -11,7 +11,7 @@ import Collapse from "./components/common/Collapse";
 import Login from "./components/auth/Login";
 import Settings from "./components/settings/Settings";
 import PasswordPrompt from "./components/layout/PasswordPrompt";
-import ScreenSharePicker from "./components/layout/ScreenSharePicker";
+import ScreenSharePicker, { closeSharePicker } from "./components/layout/ScreenSharePicker";
 import ScreenView from "./components/layout/ScreenView";
 import { watch, watching } from "./stores/watch";
 import ConnectionBar from "./components/common/ConnectionBar";
@@ -24,10 +24,12 @@ import { dragRegion, titleInset, watchWindow } from "./stores/window";
 import WindowControls from "./components/common/WindowControls";
 import BootLoader from "./components/common/BootLoader";
 import UserCard from "./components/common/UserCard";
+import InviteModals from "./components/invite/InviteModals";
+import { closeInviteModals, hasInviteOverlayOpen, resetInviteModals } from "./stores/invite";
 import { closeUserCard } from "./stores/userCard";
 import MediaViewer from "./components/media/MediaViewer";
 import { soundsPending, syncSounds } from "./stores/sounds";
-import { viewer } from "./stores/mediaViewer";
+import { closeViewer, viewer } from "./stores/mediaViewer";
 import { isWindows } from "./lib/platform";
 import "./styles/theme.css";
 import "./styles/layout.css";
@@ -61,9 +63,26 @@ export default function App() {
   });
   createEffect(on(() => ui.settings, (v) => !v && readCurrent(), { defer: true }));
   createEffect(() => {
+    if (session.phase !== "ready") {
+      untrack(() => {
+        resetInviteModals();
+        cancelPassword();
+        closeSharePicker();
+      });
+    } else if (ui.settings !== null) {
+      untrack(() => {
+        closeInviteModals();
+        cancelPassword();
+        closeSharePicker();
+        closeViewer();
+      });
+    }
+  });
+  createEffect(() => {
     if (
       ui.settings ||
       viewer.open ||
+      hasInviteOverlayOpen() ||
       Boolean(pwPrompt.channelId) ||
       (watching() && (watch.mode === "app" || watch.mode === "screen"))
     ) {
@@ -123,6 +142,7 @@ export default function App() {
         </Match>
       </Switch>
       <Show when={session.phase === "ready" && viewer.open}><MediaViewer /></Show>
+      <Show when={session.phase === "ready"}><InviteModals /></Show>
       <Show when={session.phase === "ready"}><UserCard /></Show>
       <Show when={session.error}>
         <div class="toast" onClick={() => setSession("error", null)}>{session.error}</div>

@@ -21,7 +21,10 @@ export default function PasswordPrompt() {
   };
   const Dialog = () => {
     const back = document.activeElement as HTMLElement | null;
-    onCleanup(() => back?.isConnected && back.focus());
+    onCleanup(() => {
+      setValue("");
+      if (!document.querySelector(".settings") && back?.isConnected) back.focus();
+    });
     let box!: HTMLDivElement;
     const trap = (e: KeyboardEvent) => {
       if (e.key === "Escape") return close();

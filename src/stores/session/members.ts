@@ -17,11 +17,11 @@ export function subscribeMembers() {
   if (subscribed && subscribed !== want) {
     const old = subscribed;
     subscribed = null;
-    api.subscribeMembers(old, -1, -1).catch(() => {});
+    api.subscribeMembers(old, -1, -1, scopedPlatform("kook")).catch(() => {});
   }
   if (!m || !want) return;
   subscribed = want;
-  api.subscribeMembers(want, 0, m.items.length - 1).catch(() => {
+  api.subscribeMembers(want, 0, m.items.length - 1, scopedPlatform("kook")).catch(() => {
     if (gen === st.account && subscribed === want) subscribed = null;
   });
 }

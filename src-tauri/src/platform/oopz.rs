@@ -1,5 +1,7 @@
 mod dm;
 #[cfg(test)]
+mod dm_preview_tests;
+#[cfg(test)]
 mod dm_tests;
 mod folders;
 mod gateway;

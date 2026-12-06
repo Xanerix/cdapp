@@ -1,12 +1,14 @@
 import { api, MsgType, type DmChatDto, type Platform, type Raw } from "../../lib/api";
 import type { Message } from "../types";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
+import { hydrateChannelInviteEmbeds, hydrateMessageInviteEmbeds, mergeEmbedLists } from "../inviteCache";
 import { closeUserCard } from "../userCard";
 import { ui, setUi, DM_VIEW, currentChatCode } from "../ui";
 import { applyMessageExtras, parse, parseMsgType, plainContent, remember, stamp, toMessage, toQuote, toUser } from "./convert";
+import { clearOopzDmRecallIfNewer, clearOopzDmRecalls, dmRecalledAt, mergeUpsertDmItem } from "./dmRecall";
 import { firstSeen } from "./gateway";
 import { append, deleted, freshen, genOf, listGen, loading, mergeMessages, patchHistory, removeMissing, settleFetched, trackFetch, untrackFetch } from "./history";
-import { dmKey, dmUserKey, platformGen, platformMeId, report, scopedPlatform, session, setSession, st } from "./state";
+import { dmKey, dmLatestMsg, dmUnreadIds, dmUserKey, platformGen, platformMeId, report, scopedPlatform, session, setSession, st } from "./state";
 import { readCurrent, reading } from "./unread";
 
 const dmSeq: Record<Platform, number> = { kook: 0, oopz: 0 };
@@ -17,16 +19,24 @@ export function upsertDms(list: DmChatDto[], refresh?: { pageTotal: number; plat
   if (refresh) {
     const got = new Set(list.map((c) => c.code));
     const cutoff = list.length ? Math.min(...list.map((c) => c.latestAt)) : Infinity;
-    for (const [code, c] of byCode) if ((c.platform ?? "kook") === refreshPlatform && !got.has(code) && (refresh.pageTotal <= 1 || c.latestAt >= cutoff)) byCode.delete(code);
+    for (const [code, c] of byCode) {
+      if ((c.platform ?? "kook") === refreshPlatform && !got.has(code) && (refresh.pageTotal <= 1 || c.latestAt >= cutoff)) {
+        byCode.delete(code);
+        dmLatestMsg.delete(code);
+        dmUnreadIds.delete(code);
+        dmRecalledAt.delete(code);
+      }
+    }
   }
   for (const c of list) {
     const p = c.platform ?? refresh?.platform ?? "kook";
     const item = p === "oopz" && !c.platform ? { ...c, platform: p } : c;
     const old = byCode.get(c.code);
-    let next = item;
-    if (old && old.latestAt > item.latestAt) next = { ...item, preview: old.preview, latestAt: old.latestAt, unread: old.unread, readAt: Math.max(old.readAt, item.readAt) };
-    else if (old && old.readAt > item.readAt && old.unread === 0 && item.latestAt <= old.readAt) next = { ...item, unread: 0, readAt: old.readAt };
+    const next = mergeUpsertDmItem(old, item, p);
     byCode.set(c.code, next);
+    if (next.unread === 0) dmUnreadIds.delete(c.code);
+    const tracked = dmLatestMsg.get(c.code);
+    if (tracked && next.latestAt > tracked.createAt) dmLatestMsg.delete(c.code);
     if (item.target.id) setSession("dmByUser", dmUserKey(item.target.id, p), item.code);
     remember({ id: item.target.id, name: item.target.nickname || item.target.username || "未知用户", tag: item.target.identifyNum || undefined, avatar: item.target.avatar || undefined, online: item.target.online, mobileOnline: item.target.online && Boolean(item.target.mobileOnline) });
   }
@@ -151,6 +161,48 @@ export async function openDmWith(userId: string, platform: Platform = "kook"): P
 
 export const dmLoads = new Map<string, Promise<void>>();
 
+function lastNonLocal(list: readonly Message[] | undefined): Message | undefined {
+  if (!list) return undefined;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (!list[i]!.id.startsWith("local-")) return list[i];
+  }
+  return undefined;
+}
+
+function syncDmLatest(code: string) {
+  const key = dmKey(code);
+  if (session.history[key]?.newer) return;
+  const last = lastNonLocal(session.messages[key]);
+  if (last) dmLatestMsg.set(code, { ...last });
+  else dmLatestMsg.delete(code);
+  const di = session.dms.findIndex((c) => c.code === code);
+  const platform = di >= 0 ? (session.dms[di]!.platform ?? "kook") : (last?.platform ?? "kook");
+  if (platform === "oopz" && last) clearOopzDmRecallIfNewer(code, last.createAt, false);
+  if (di < 0 || session.dms[di]!.platform !== "oopz") return;
+  if (last) {
+    const cur = session.dms[di]!;
+    const nextPreview = plainContent(last.type, last.content, last.attachment, last.item, {
+      sticker: last.sticker,
+      oopz: true,
+      embeds: last.embeds,
+    });
+    const keepHydrated =
+      cur.latestAt === last.createAt &&
+      nextPreview === "[域邀请]" &&
+      cur.preview.startsWith("[域邀请] ");
+    const prevAt = cur.latestAt;
+    setSession("dms", di, {
+      preview: keepHydrated ? cur.preview : nextPreview,
+      latestAt: last.createAt,
+    });
+    if (prevAt !== last.createAt) {
+      setSession("dms", (l) => [...l].sort((a, b) => b.latestAt - a.latestAt));
+    }
+  } else if (session.history[key]?.end) {
+    setSession("dms", di, "preview", "");
+  }
+}
+
 export function loadDmHistory(code: string): Promise<void> {
   const key = dmKey(code);
   if (session.messages[key]) return refreshDm(code).then(() => {});
@@ -169,6 +221,8 @@ export function loadDmHistory(code: string): Promise<void> {
       const buffered = loading.get(key) ?? [];
       setSession("messages", key, (l) => mergeMessages(l ?? [], fetched, buffered));
       patchHistory(key, { end: page.end, loading: false });
+      syncDmLatest(code);
+      hydrateChannelInviteEmbeds(key, session.messages[key] ?? [], platform);
     } catch (e) {
       if (gen !== platformGen(platform)) return;
       patchHistory(key, { failed: true, loading: false });
@@ -204,6 +258,8 @@ export async function refreshDm(code: string): Promise<boolean> {
       setSession("messages", key, (l) => mergeMessages(fetched, l.filter((m) => !known.has(m.id))));
       patchHistory(key, { end: false, failed: false, loading: false });
     }
+    syncDmLatest(code);
+    hydrateChannelInviteEmbeds(key, session.messages[key] ?? [], platform);
     return true;
   } catch (e) {
     if (gen === platformGen(platform) && currentChatCode() === code) report(e);
@@ -229,7 +285,10 @@ export async function loadDmOlder(code: string) {
     if (gen !== platformGen(platform) || !session.messages[key]) return;
     if (lg !== genOf(key)) return;
     const fresh = settleFetched(key, page.items.map(toMessage)).filter((m) => !session.messages[key].some((x) => x.id === m.id));
-    if (fresh.length) setSession("messages", key, (l) => mergeMessages(fresh, l));
+    if (fresh.length) {
+      setSession("messages", key, (l) => mergeMessages(fresh, l));
+      hydrateChannelInviteEmbeds(key, fresh, platform);
+    }
     patchHistory(key, { end: page.end || fresh.length === 0, loading: false });
   } catch {
     if (gen === platformGen(platform) && lg === genOf(key)) patchHistory(key, { failed: true, loading: false });
@@ -240,23 +299,63 @@ export const dmMarking = new Map<string, number>();
 
 export function readDm(code: string) {
   const c = dmOf(code);
-  if (!c || c.unread === 0 || !reading()) return;
-  const list = session.messages[dmKey(code)] ?? [];
-  const last = list[list.length - 1];
-  if (!last || last.id.startsWith("local-")) return;
-  if ((dmMarking.get(code) ?? -1) >= last.createAt) return;
-  dmMarking.set(code, last.createAt);
+  const key = dmKey(code);
+  if (!c || c.unread === 0 || !reading() || session.history[key]?.newer) return;
+  const loaded = session.messages[key];
+  if (!loaded || session.history[key]?.loading || session.history[key]?.failed) return;
   const platform = c.platform ?? "kook";
+  const last = lastNonLocal(loaded);
+  if (!last) {
+    if (loaded.length === 0 && session.history[key]?.end) {
+      if (platform !== "kook") {
+        const emptyAt = Math.max(c.latestAt, Date.now());
+        if ((dmMarking.get(code) ?? -1) >= emptyAt) return;
+        dmMarking.set(code, emptyAt);
+        const gen = platformGen(platform);
+        api.markDmRead(code, "0", emptyAt, scopedPlatform(platform)).then(
+          () => {
+            if (gen !== platformGen(platform)) return;
+            if (dmMarking.get(code) === emptyAt) dmMarking.delete(code);
+            const i = session.dms.findIndex((x) => x.code === code);
+            if (i >= 0 && session.dms[i]!.latestAt <= emptyAt && !lastNonLocal(session.messages[key])) {
+              dmUnreadIds.delete(code);
+              setSession("dms", i, { unread: 0, readAt: Math.max(session.dms[i]!.readAt, emptyAt) });
+            } else if (lastNonLocal(session.messages[key]) && currentChatCode() === code) {
+              readDm(code);
+            }
+          },
+          () => {
+            if (gen === platformGen(platform) && dmMarking.get(code) === emptyAt) dmMarking.delete(code);
+          },
+        );
+      } else {
+        const i = session.dms.findIndex((x) => x.code === code);
+        dmUnreadIds.delete(code);
+        if (i >= 0) setSession("dms", i, { unread: 0, readAt: Math.max(c.readAt, c.latestAt) });
+      }
+    }
+    return;
+  }
+  const coveredAt = Math.max(last.createAt, c.latestAt);
+  if ((dmMarking.get(code) ?? -1) >= coveredAt) return;
+  dmMarking.set(code, coveredAt);
   const gen = platformGen(platform);
   api.markDmRead(code, last.id, last.createAt, scopedPlatform(platform)).then(
     () => {
       if (gen !== platformGen(platform)) return;
-      if (dmMarking.get(code) === last.createAt) dmMarking.delete(code);
+      if (dmMarking.get(code) === coveredAt) dmMarking.delete(code);
       const i = session.dms.findIndex((x) => x.code === code);
-      if (i >= 0 && session.dms[i].latestAt <= last.createAt) setSession("dms", i, { unread: 0, readAt: last.createAt });
+      const tailNow = lastNonLocal(session.messages[key]);
+      const newerMsgArrived = Boolean(tailNow && tailNow.id !== last.id && tailNow.createAt >= last.createAt);
+      if (i >= 0 && session.dms[i]!.latestAt <= coveredAt && !newerMsgArrived) {
+        dmUnreadIds.delete(code);
+        setSession("dms", i, { unread: 0, readAt: Math.max(session.dms[i]!.readAt, coveredAt) });
+      } else if ((newerMsgArrived || (i >= 0 && session.dms[i]!.latestAt > coveredAt)) && currentChatCode() === code) {
+        readDm(code);
+      }
     },
     () => {
-      if (gen === platformGen(platform) && dmMarking.get(code) === last.createAt) dmMarking.delete(code);
+      if (gen === platformGen(platform) && dmMarking.get(code) === coveredAt) dmMarking.delete(code);
     },
   );
 }
@@ -288,24 +387,41 @@ export function onPrivate(d: Raw) {
   };
   applyMessageExtras(msg, extra);
   append(key, msg);
+  void hydrateMessageInviteEmbeds(key, msg, platform);
   noteDmMessage(code, msg);
 }
 
 export function noteDmMessage(code: string, msg: Message) {
   const i = session.dms.findIndex((c) => c.code === code);
+  const plat = (i >= 0 ? session.dms[i]!.platform : undefined) ?? msg.platform ?? "kook";
+  if (plat === "oopz") clearOopzDmRecallIfNewer(code, msg.createAt, true);
+  const mine = msg.author === platformMeId(plat);
+  if (!mine && msg.id && !msg.id.startsWith("local-")) {
+    const set = dmUnreadIds.get(code) ?? new Set<string>();
+    set.add(msg.id);
+    dmUnreadIds.set(code, set);
+  }
   if (i < 0) {
     void loadDms();
     return;
   }
-  const c = session.dms[i];
-  const mine = msg.author === platformMeId(c.platform ?? msg.platform ?? "kook");
+  const c = session.dms[i]!;
   if (msg.createAt < c.latestAt) {
     if (!mine) setSession("dms", i, "unread", c.unread + 1);
   } else {
+    const prev = dmLatestMsg.get(code);
+    const embeds =
+      prev?.id === msg.id && prev.content === msg.content && prev.embeds?.length
+        ? msg.embeds?.length
+          ? mergeEmbedLists(prev.embeds, msg.embeds)
+          : prev.embeds
+        : msg.embeds;
+    dmLatestMsg.set(code, { ...msg, ...(embeds ? { embeds } : {}) });
     setSession("dms", i, {
       preview: plainContent(msg.type, msg.content, msg.attachment, msg.item, {
         sticker: msg.sticker,
         oopz: (c.platform ?? msg.platform) === "oopz",
+        embeds,
       }),
       latestAt: msg.createAt,
       unread: mine ? c.unread : c.unread + 1,
@@ -320,14 +436,49 @@ export function noteDmRead(c: Raw) {
   const time = Number(c?.last_read_time ?? 0);
   const i = code ? session.dms.findIndex((x) => x.code === code) : -1;
   if (i >= 0 && time > 0) {
-    if (time >= session.dms[i].latestAt) setSession("dms", i, { unread: 0, readAt: Math.max(session.dms[i].readAt, time) });
-  } else if (session.dmList.loaded) void loadDms();
+    const cur = session.dms[i]!;
+    if (time >= cur.latestAt) {
+      dmUnreadIds.delete(code);
+      setSession("dms", i, { unread: 0, readAt: Math.max(cur.readAt, time) });
+    } else {
+      if (time > cur.readAt) setSession("dms", i, "readAt", time);
+      if (cur.unread > 0 && (cur.platform ?? "kook") === "kook" && cur.preview === "已删除" && session.dmList.loaded) {
+        void loadDms(false, "kook");
+      }
+    }
+  } else if (session.dmList.loaded) {
+    void loadDms();
+  }
 }
 
-export function resetDm() {
-  dmOpens.clear();
-  dmLoads.clear();
-  dmSeq.kook++;
-  dmSeq.oopz++;
-  dmMarking.clear();
+export function resetDm(platform?: Platform) {
+  clearOopzDmRecalls(platform);
+  if (!platform) {
+    dmOpens.clear();
+    dmLoads.clear();
+    dmSeq.kook++;
+    dmSeq.oopz++;
+    dmMarking.clear();
+    dmLatestMsg.clear();
+    dmUnreadIds.clear();
+    return;
+  }
+  dmSeq[platform]++;
+  for (const ukey of [...dmOpens.keys()]) {
+    if ((ukey.startsWith("oopz:") ? "oopz" : "kook") === platform) dmOpens.delete(ukey);
+  }
+  for (const key of [...dmLoads.keys()]) {
+    if (dmPlatform(key.slice(3)) === platform) dmLoads.delete(key);
+  }
+  for (const code of [...dmMarking.keys()]) {
+    if (dmPlatform(code) === platform) dmMarking.delete(code);
+  }
+  for (const code of [...dmUnreadIds.keys()]) {
+    if ((dmOf(code)?.platform ?? dmLatestMsg.get(code)?.platform ?? platform) === platform) {
+      dmUnreadIds.delete(code);
+    }
+  }
+  for (const [code, msg] of [...dmLatestMsg.entries()]) {
+    if ((dmOf(code)?.platform ?? msg.platform ?? "kook") === platform) dmLatestMsg.delete(code);
+  }
 }

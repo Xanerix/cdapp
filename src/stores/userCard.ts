@@ -6,8 +6,9 @@ import {
   type UserProfileDto,
   type UserProfileRoleDto,
 } from "../lib/api";
-import type { Role } from "../lib/perms";
+import { guildCaps, type Role } from "../lib/perms";
 import {
+  guildById,
   platformGen,
   platformMeId,
   platformMeUser,
@@ -388,6 +389,53 @@ export function canMessageUser(): boolean {
     }
   }
   return true;
+}
+
+export function canInviteUser(): boolean {
+  if (!userCard.open || !userCard.userId) return false;
+  const me = platformMeId(userCard.platform);
+  if (!me || me === userCard.userId) return false;
+  const bot = userCard.profile?.bot ?? userCard.seed?.bot ?? false;
+  const system = userCard.profile?.system ?? userCard.seed?.system ?? false;
+  const deleted = userCard.profile?.deleted ?? false;
+  if (bot || system || deleted) return false;
+  if (userCard.platform === "oopz") {
+    return session.guilds.some((g) => g.platform === "oopz");
+  }
+  return session.guilds.some((g) => {
+    if ((g.platform ?? "kook") !== "kook") return false;
+    const acc = session.access[g.id];
+    if (acc?.status === "ready" && acc.data) {
+      return guildCaps("kook", acc.data).canCreateInvite;
+    }
+    return true;
+  });
+}
+
+export function isUserLocallyKnownInGuild(userId: string, guildId: string): boolean {
+  if (!userId || !guildId) return false;
+  const profGuild = userCard.userId === userId ? userCard.profile?.guild : null;
+  if (profGuild && profGuild.guildId === guildId) {
+    if (profGuild.inGuild === true) return true;
+    if (profGuild.inGuild === false) return false;
+  }
+  if (
+    session.members?.guildId === guildId &&
+    session.members.items.some((m) => m.id === userId)
+  ) {
+    return true;
+  }
+  const g = guildById(guildId);
+  if (
+    g?.groups.some((grp) =>
+      grp.channels.some(
+        (ch) => ch.type === "voice" && ch.users?.some((u) => u.id === userId),
+      ),
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function anchorOf(el: Element): AnchorRect {

@@ -6,7 +6,9 @@ import Pencil from "lucide-solid/icons/pencil";
 import Reply from "lucide-solid/icons/reply";
 import SmilePlus from "lucide-solid/icons/face-slightly-smiling-plus";
 import Trash2 from "lucide-solid/icons/trash";
+import type { Platform } from "../../lib/api";
 import type { Message, Reaction } from "../../stores/types";
+import { unwrapKookAutoLinks } from "../../lib/inviteLink";
 import { emojiUrl } from "../../lib/kmarkdown";
 import { Kind, isText, label, sizeText, type OopzAttachment } from "../../lib/content";
 import { canDelete, canEdit, canReact, deleteMessage, dmPlatform, editMessage, guildPlatform, isReacting, reactFailed, jumpTo, plainContent, session, toggleReaction } from "../../stores/session";
@@ -173,8 +175,12 @@ function ReactionIcon(p: { r: Reaction }) {
   );
 }
 
-function Editor(p: { msg: Message; channelId: string; done: () => void }) {
-  const [text, setText] = createSignal(p.msg.content);
+function Editor(p: { msg: Message; channelId: string; platform: Platform; done: () => void }) {
+  const [text, setText] = createSignal(
+    p.platform === "kook" && isText(p.msg.type)
+      ? unwrapKookAutoLinks(p.msg.content)
+      : p.msg.content,
+  );
   const save = async () => {
     const v = text();
     if (!v.trim()) return;
@@ -321,9 +327,11 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
       text: plainContent(p.msg.type, p.msg.content, p.msg.attachment, p.msg.item, {
         sticker: p.msg.sticker,
         oopz: p.msg.platform === "oopz",
+        embeds: p.msg.embeds,
       }),
       ...(p.msg.sticker ? { sticker: true } : {}),
       ...(p.msg.item ? { item: p.msg.item } : {}),
+      ...(p.msg.embeds ? { embeds: p.msg.embeds } : {}),
       ...(p.msg.platform ? { platform: p.msg.platform } : {}),
     });
   };
@@ -367,6 +375,7 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
                         ? plainContent(q().type, q().content, undefined, q().item, {
                             sticker: q().sticker,
                             oopz: (q().platform ?? p.msg.platform) === "oopz",
+                            embeds: q().embeds,
                           })
                         : q().sticker && q().type === Kind.IMAGE
                           ? "[贴纸]"
@@ -377,7 +386,7 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
             )}
           </Show>
           <Show when={editing()} fallback={<Body msg={p.msg} />}>
-            <Editor msg={p.msg} channelId={ch()} done={() => { setEditing(false); queueMicrotask(() => moreBtn?.isConnected ? moreBtn.focus() : rowRoot?.focus()); }} />
+            <Editor msg={p.msg} channelId={ch()} platform={msgPlatform()} done={() => { setEditing(false); queueMicrotask(() => moreBtn?.isConnected ? moreBtn.focus() : rowRoot?.focus()); }} />
           </Show>
           <Show when={p.msg.updatedAt && !editing()}><span class="msg-edited" data-tip="已编辑">已编辑</span></Show>
           <Show when={p.msg.pending}>{(s) => <span class="msg-pending">{s() === "editing" ? "保存中…" : "删除中…"}</span>}</Show>

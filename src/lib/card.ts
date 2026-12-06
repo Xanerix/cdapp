@@ -9,6 +9,21 @@ export type CardImage = { src: string; alt: string; circle?: boolean; size?: "sm
 export type CardAccessory = ({ t: "image" } & CardImage) | ({ t: "button" } & CardButton);
 export type CardContextItem = ({ t: "text" } & CardText) | { t: "image"; src: string; alt: string };
 
+export type InviteChannelKind = "text" | "voice" | "article";
+
+export type KookInviteData = {
+  code: string;
+  url: string | null;
+  name: string;
+  channelName?: string;
+  channelType?: InviteChannelKind;
+  icon: string | null;
+  onlineCount?: number;
+  memberCount?: number;
+  inviter: string;
+  expired: boolean;
+};
+
 export type CardPart =
   | { t: "header"; v: string; kmd: boolean }
   | { t: "section"; text?: CardText; fields?: { cols: number; items: CardText[] }; mode: "left" | "right"; accessory?: CardAccessory }
@@ -20,7 +35,8 @@ export type CardPart =
   | { t: "audio"; title: string; cover: string | null; src: string | null; playUrl: string | null; duration: number }
   | { t: "video"; title: string; src: string | null; playUrl: string | null; poster?: string | null; width?: number; height?: number; size?: number; duration?: number }
   | { t: "countdown"; mode: "day" | "hour" | "second"; startTime: number; endTime: number }
-  | { t: "actions"; buttons: CardButton[] };
+  | { t: "actions"; buttons: CardButton[] }
+  | ({ t: "invite" } & KookInviteData);
 
 export type Card = { theme: CardTheme; size: CardSize; color: string | null; parts: CardPart[]; other: boolean };
 
@@ -30,9 +46,15 @@ const CARD_THEMES = new Set<CardTheme>(["primary", "success", "danger", "warning
 const BTN_THEMES = new Set<ButtonTheme>(["primary", "success", "danger", "warning", "info", "secondary"]);
 const NETEASE_COVER = /^http:\/\/(p\d+\.music\.126\.net\/.*)$/i;
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const INVITE_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const safeSize = (v: unknown) => {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? n : 0;
+};
+const nonNegCount = (v: unknown): number | undefined => {
+  if (v === undefined || v === null || v === "") return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : undefined;
 };
 
 export function safeHttpsUrl(raw: unknown): string | null {
@@ -94,6 +116,56 @@ function asAccessory(el: unknown): CardAccessory | undefined {
   }
   const btn = asButton(r);
   return btn ? { t: "button", ...btn } : undefined;
+}
+
+export function normalizeOopzChannelKind(
+  rawType?: string | null,
+  itemType?: string | null,
+): InviteChannelKind | undefined {
+  for (const s of [rawType, itemType]) {
+    if (typeof s !== "string" || !s) continue;
+    const up = s.trim().toUpperCase();
+    if (up === "VOICE" || up === "VOICE_CHANNEL") return "voice";
+    if (up === "ARTICLE" || up === "ARTICLE_CHANNEL") return "article";
+    if (up === "TEXT" || up === "TEXT_CHANNEL") return "text";
+  }
+  return undefined;
+}
+
+export function parseKookInviteData(m: Record<string, unknown>): KookInviteData | null {
+  const code = typeof m.code === "string" ? m.code.trim() : "";
+  const d = m.data && typeof m.data === "object" ? (m.data as Record<string, unknown>) : {};
+  const name = typeof d.name === "string" ? d.name : "";
+  const channelName = typeof d.channel_name === "string" && d.channel_name ? d.channel_name : undefined;
+  if (!name && !code && !channelName) return null;
+  const user = d.user && typeof d.user === "object" ? (d.user as Record<string, unknown>) : {};
+  let onlineCount = nonNegCount(d.online_count);
+  let memberCount = nonNegCount(d.members_count);
+  const rawChannelType = Number(d.channel_type);
+  const channelType: InviteChannelKind | undefined =
+    d.type === "voice" || rawChannelType === 2
+      ? "voice"
+      : d.type === "article" || rawChannelType === 4
+        ? "article"
+        : d.type === "text" || rawChannelType === 1
+          ? "text"
+          : undefined;
+  if (channelType === "voice" && (onlineCount ?? 0) === 0 && (memberCount ?? 0) === 0) {
+    onlineCount = undefined;
+    memberCount = undefined;
+  }
+  return {
+    code,
+    url: INVITE_CODE_RE.test(code) ? `https://kook.top/${code}` : null,
+    name,
+    ...(channelName ? { channelName } : {}),
+    ...(channelType ? { channelType } : {}),
+    icon: safeImageUrl(d.icon),
+    ...(onlineCount !== undefined ? { onlineCount } : {}),
+    ...(memberCount !== undefined ? { memberCount } : {}),
+    inviter: typeof user.username === "string" ? user.username : "",
+    expired: false,
+  };
 }
 
 export function parseCards(content: string): Card[] | null {
@@ -248,6 +320,12 @@ export function parseCards(content: string): Card[] | null {
           add({ t: "actions", buttons });
           ok = true;
         }
+      } else if (m.type === "invite") {
+        const inv = parseKookInviteData(m);
+        if (inv) {
+          add({ t: "invite", ...inv });
+          ok = true;
+        }
       }
       if (!ok) card.other = true;
     }
@@ -303,13 +381,21 @@ export function cardPlainText(content: string, names: Names): string {
       return `[音频] ${p.title.trim()}`.slice(0, 200);
     } else if (p.t === "video" && p.title.trim()) {
       return `[视频] ${p.title.trim()}`.slice(0, 200);
-    } else if (p.t === "context") {
+      } else if (p.t === "context") {
       for (const x of p.items) {
         if (x.t === "text") {
           const s = render(x);
           if (s) return `[卡片消息] ${s}`.slice(0, 200);
         }
       }
+    } else if (p.t === "invite") {
+      const chLabel = p.channelName
+        ? p.channelType === "voice" || p.channelType === "article"
+          ? p.channelName
+          : `#${p.channelName}`
+        : "";
+      const target = chLabel ? (p.name ? `${p.name} ${chLabel}` : chLabel) : p.name;
+      return (target ? `[服务器邀请] ${target}` : "[服务器邀请]").slice(0, 200);
     }
   }
   return "[卡片消息]";

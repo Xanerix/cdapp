@@ -38,15 +38,27 @@ export default function Settings() {
   const close = () => setUi("settings", null);
   const title = () => PAGES.find((x) => x.id === ui.settings)?.name ?? "";
   let panel!: HTMLDivElement;
-  const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  onMount(() => document.getElementById(`st-tab-${ui.settings}`)?.focus());
-  onCleanup(() => {
-    if (session.phase !== "ready") return;
-    if (back?.isConnected) back.focus();
-    else document.querySelector<HTMLElement>(".me-entry")?.focus();
+  let alive = true;
+  const active = document.activeElement;
+  const back =
+    active instanceof HTMLElement && !active.closest("dialog, .dialog-mask") ? active : null;
+  onMount(() => {
+    document.getElementById(`st-tab-${ui.settings}`)?.focus();
+    queueMicrotask(() => {
+      if (!alive || !panel?.isConnected) return;
+      if (!panel.contains(document.activeElement) && !document.querySelector("dialog[open]")) {
+        document.getElementById(`st-tab-${ui.settings}`)?.focus();
+      }
+    });
   });
   const onKey = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || (e.target instanceof Element && e.target.closest("dialog[open]"))) return;
+    if (
+      e.defaultPrevented ||
+      Boolean(document.querySelector("dialog[open]")) ||
+      (e.target instanceof Element && Boolean(e.target.closest("dialog[open]")))
+    ) {
+      return;
+    }
     if (e.key === "Escape") { e.preventDefault(); close(); return; }
     if (e.key !== "Tab") return;
     const items = [...panel.querySelectorAll<HTMLElement>(
@@ -54,15 +66,23 @@ export default function Settings() {
     )].filter((el) => el.checkVisibility());
     const first = items[0], last = items[items.length - 1];
     if (!first || !last) return;
-    const active = document.activeElement as HTMLElement | null;
-    if (!active || !items.includes(active)) {
+    const cur = document.activeElement as HTMLElement | null;
+    if (!cur || !items.includes(cur)) {
       e.preventDefault();
       (e.shiftKey ? last : first).focus();
       return;
     }
-    if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+    if (e.shiftKey && cur === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && cur === last) { e.preventDefault(); first.focus(); }
   };
+  document.addEventListener("keydown", onKey);
+  onCleanup(() => {
+    alive = false;
+    document.removeEventListener("keydown", onKey);
+    if (session.phase !== "ready") return;
+    if (back?.isConnected) back.focus();
+    else document.querySelector<HTMLElement>(".me-entry")?.focus();
+  });
 
   const navKey = (e: KeyboardEvent) => {
     let next: (typeof PAGES)[number] | undefined;
@@ -87,7 +107,7 @@ export default function Settings() {
   };
 
   return (
-    <div ref={panel} class="settings" role="dialog" aria-modal="true" aria-label="设置" onKeyDown={onKey}>
+    <div ref={panel} class="settings" role="dialog" aria-modal="true" aria-label="设置">
       <nav class="st-nav" aria-label="设置">
         <div class="st-nav-inner">
           <div class="st-nav-tabs" role="tablist" aria-orientation="vertical" onKeyDown={navKey}>

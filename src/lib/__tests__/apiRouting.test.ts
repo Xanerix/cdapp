@@ -322,3 +322,70 @@ test("OOPZ 12 个分组与频道管理命令透传精确参数并走 OOPZ 401 �
   expect(oopzHits).toEqual(["OOPZ 频道 401"]);
   expect(kookHits).toEqual([]);
 });
+
+test("KOOK 与 OOPZ 共 13 个邀请相关命令透传精确参数并隔离双平台 401 回调", async () => {
+  const kookHits: string[] = [];
+  const oopzHits: string[] = [];
+  setUnauthorizedHandler((m) => kookHits.push(m), () => 1);
+  setOopzUnauthorizedHandler((m) => oopzHits.push(m), () => 2);
+
+  const createReq = {
+    guildId: "g1",
+    channelId: "c1",
+    duration: 604800,
+    settingTimes: -1,
+    saveAsDefault: false,
+  };
+  const sendReq = {
+    guildId: "g1",
+    targetId: "u2",
+    inviteCode: "https://kook.vip/6iH7o0",
+  };
+  await api.kookInviteDefaults();
+  await api.kookInviteCreate(createReq);
+  await api.kookInvitableGuilds();
+  await api.kookInviteSend(sendReq);
+  await api.kookInviteList("g1", 2);
+  await api.kookInviteList("g1");
+  await api.kookInviteInvitees("6iH7o0", "g1", 1, 0);
+  await api.kookInviteInvitees("6iH7o0", "g1");
+  await api.kookInviteDelete("6iH7o0", "g1", "c1");
+  await api.kookInviteDelete("bdX0e8", "g1");
+  await api.kookInvitePreview("6iH7o0");
+  await api.kookInviteAccept("6iH7o0");
+  await api.oopzInviteGenerate("a1", "ch1");
+  await api.oopzInviteGenerate("a1");
+  await api.oopzFriends();
+  await api.oopzInviteDetail("QU4dGZ");
+  await api.oopzInviteAccept("a1");
+
+  expect(calls.map((c) => [c.cmd, c.args])).toEqual([
+    ["kook_invite_defaults", undefined],
+    ["kook_invite_create", { req: createReq }],
+    ["kook_invitable_guilds", undefined],
+    ["kook_invite_send", { req: sendReq }],
+    ["kook_invite_list", { guildId: "g1", page: 2 }],
+    ["kook_invite_list", { guildId: "g1" }],
+    ["kook_invite_invitees", { urlCode: "6iH7o0", guildId: "g1", page: 1, status: 0 }],
+    ["kook_invite_invitees", { urlCode: "6iH7o0", guildId: "g1" }],
+    ["kook_invite_delete", { urlCode: "6iH7o0", guildId: "g1", channelId: "c1" }],
+    ["kook_invite_delete", { urlCode: "bdX0e8", guildId: "g1" }],
+    ["kook_invite_preview", { code: "6iH7o0" }],
+    ["kook_invite_accept", { code: "6iH7o0" }],
+    ["oopz_invite_generate", { area: "a1", channel: "ch1" }],
+    ["oopz_invite_generate", { area: "a1" }],
+    ["oopz_friends", undefined],
+    ["oopz_invite_detail", { code: "QU4dGZ" }],
+    ["oopz_invite_accept", { area: "a1" }],
+  ]);
+
+  nextError = JSON.stringify({ kind: "unauthorized", message: "KOOK 邀请 401" });
+  await expect(api.kookInvitePreview("6iH7o0")).rejects.toBeDefined();
+  expect(kookHits).toEqual(["KOOK 邀请 401"]);
+  expect(oopzHits).toEqual([]);
+
+  nextError = JSON.stringify({ kind: "unauthorized", message: "OOPZ 邀请 401" });
+  await expect(api.oopzInviteDetail("QU4dGZ")).rejects.toBeDefined();
+  expect(oopzHits).toEqual(["OOPZ 邀请 401"]);
+  expect(kookHits).toEqual(["KOOK 邀请 401"]);
+});

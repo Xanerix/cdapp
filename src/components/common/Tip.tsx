@@ -1,4 +1,4 @@
-import { Show, createSignal, onCleanup } from "solid-js";
+import { Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { Portal } from "solid-js/web";
 
 type Tip = { text: string; x: number; y: number; side: "top" | "bottom" | "right" };
@@ -20,6 +20,21 @@ const MARGIN = 8;
 const GAP = 8;
 const menuOpen = (el: Element) => el.closest('[aria-haspopup][aria-expanded="true"]') !== null;
 
+function promotePopover(el: HTMLElement | undefined) {
+  if (!el?.isConnected) return;
+  try {
+    el.hidePopover?.();
+    el.showPopover?.();
+  } catch {}
+}
+
+function dismissPopover(el: HTMLElement | undefined) {
+  if (!el) return;
+  try {
+    el.hidePopover?.();
+  } catch {}
+}
+
 export function TipLayer() {
   let anchor: HTMLElement | null = null;
   let box: HTMLDivElement | undefined;
@@ -36,6 +51,7 @@ export function TipLayer() {
     anchor = null;
     sticky = false;
     byFocus = false;
+    dismissPopover(box);
     setTip(null);
   };
   const show = (el: HTMLElement, key: "tip" | "focusTip" = "tip") => {
@@ -43,6 +59,7 @@ export function TipLayer() {
     anchor = el;
     sticky = key === "focusTip";
     byFocus = false;
+    dismissPopover(box);
     setTip(null);
     const text = el.dataset[key];
     if (!el.isConnected || !text || menuOpen(el)) return;
@@ -54,14 +71,24 @@ export function TipLayer() {
     const below = r.top < 40;
     const cx = r.left + r.width / 2;
     setTip({ text, x: cx, y: below ? r.bottom + GAP : r.top - GAP, side: below ? "bottom" : "top" });
-    queueMicrotask(() => {
-      if (!box) return;
-      const w = box.offsetWidth;
-      const x = Math.min(Math.max(cx, MARGIN + w / 2), window.innerWidth - MARGIN - w / 2);
-      box.style.left = `${x}px`;
-      box.style.setProperty("--arrow", `${Math.min(Math.max(cx - x + w / 2, 8), w - 8)}px`);
-    });
   };
+
+  createEffect(() => {
+    const cur = tip();
+    if (!cur) return;
+    const apply = () => {
+      if (!box || !box.isConnected || tip() !== cur) return false;
+      promotePopover(box);
+      if (cur.side !== "right") {
+        const w = box.offsetWidth;
+        const x = Math.min(Math.max(cur.x, MARGIN + w / 2), window.innerWidth - MARGIN - w / 2);
+        box.style.left = `${x}px`;
+        box.style.setProperty("--arrow", `${Math.min(Math.max(cur.x - x + w / 2, 8), w - 8)}px`);
+      }
+      return true;
+    };
+    if (!apply()) queueMicrotask(apply);
+  });
 
   const tipOf = (n: EventTarget | null) => (n instanceof Element ? n.closest<HTMLElement>("[data-tip]") : null);
   const over = (e: PointerEvent) => {
@@ -105,15 +132,32 @@ export function TipLayer() {
   const pointerMove = (e: PointerEvent) => {
     if (byFocus && anchor && !(e.target instanceof Node && anchor.contains(e.target))) hide();
   };
+  let moveX = 0;
+  let moveY = 0;
   const move = (e: MouseEvent) => {
     if (e.buttons !== 0) return;
     suppressFocus = false;
-    if (frame || !(e.target instanceof Element) || !e.target.querySelector("button:disabled[data-tip]")) return;
-    const { clientX, clientY } = e;
+    moveX = e.clientX;
+    moveY = e.clientY;
+    if (frame || sticky) return;
+    const hasDisabledAnchor = !sticky && anchor instanceof HTMLButtonElement && anchor.disabled;
+    if (
+      !hasDisabledAnchor &&
+      (!(e.target instanceof Element) ||
+        (!e.target.closest("button:disabled[data-tip]") &&
+          !e.target.querySelector("button:disabled[data-tip]")))
+    ) {
+      return;
+    }
     frame = requestAnimationFrame(() => {
+      if (sticky) {
+        frame = 0;
+        return;
+      }
       frame = 0;
-      const el = tipOf(document.elementFromPoint(clientX, clientY));
+      const el = tipOf(document.elementFromPoint(moveX, moveY));
       if (el && (el as HTMLButtonElement).disabled) show(el);
+      else if (!sticky && anchor instanceof HTMLButtonElement && anchor.disabled) hide();
     });
   };
   const scroll = (e: Event) => {
@@ -138,6 +182,7 @@ export function TipLayer() {
   document.addEventListener("contextmenu", hide, true);
   document.addEventListener("keydown", onKeyDown, true);
   onCleanup(() => {
+    dismissPopover(box);
     mo.disconnect();
     cancelAnimationFrame(frame);
     document.removeEventListener("pointerover", over);
@@ -158,7 +203,7 @@ export function TipLayer() {
     <Show when={tip()}>
       {(t) => (
         <Portal>
-          <div ref={box} class="tip" classList={{ below: t().side === "bottom", right: t().side === "right" }} aria-hidden="true" style={{ left: `${t().x}px`, top: `${t().y}px` }}>{t().text}</div>
+          <div ref={box} popover="manual" class="tip" classList={{ below: t().side === "bottom", right: t().side === "right" }} aria-hidden="true" style={{ left: `${t().x}px`, top: `${t().y}px` }}>{t().text}</div>
         </Portal>
       )}
     </Show>

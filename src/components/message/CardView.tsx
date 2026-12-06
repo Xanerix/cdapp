@@ -8,6 +8,7 @@ import { openChannelMedia } from "../../stores/mediaViewer";
 import { session } from "../../stores/session";
 import { currentMsgKey } from "../../stores/ui";
 import AudioBar from "./AudioBar";
+import { InviteEmbed } from "./EmbedView";
 import Kmd, { KmdInline, open } from "./Kmd";
 import { Picture, VideoPlayer } from "./MediaView";
 
@@ -272,6 +273,23 @@ function CardPartView(p: { part: CardPart; cardSize: CardSize; msgId?: string; s
           </div>
         )}
       </Match>
+      <Match when={p.part.t === "invite" && p.part}>
+        {(x) => (
+          <InviteEmbed
+            platform="kook"
+            code={x().code}
+            kind="服务器邀请"
+            name={x().name}
+            channelName={x().channelName}
+            channelType={x().channelType}
+            icon={x().icon}
+            url={x().url}
+            expired={x().expired}
+            onlineCount={x().onlineCount}
+            memberCount={x().memberCount}
+          />
+        )}
+      </Match>
     </Switch>
   );
 }
@@ -281,17 +299,21 @@ export default function CardView(p: { content: string; msgId?: string }) {
   return (
     <Show when={cards()?.length} fallback={<div class="msg-fallback">[卡片消息]</div>}>
       <For each={cards()!}>
-        {(c, ci) => (
-          <div
-            class={`msg-card card-theme-${c.theme} card-size-${c.size}`}
-            style={c.color && c.theme !== "invisible" ? { "--card-accent": c.color } : undefined}
-          >
-            <For each={c.parts}>
-              {(part, pi) => <CardPartView part={part} cardSize={c.size} msgId={p.msgId} slot={`card-${ci()}-${pi()}`} />}
-            </For>
-            <Show when={c.other || !c.parts.length}><div class="msg-fallback">[卡片消息中有暂不支持显示的内容]</div></Show>
-          </div>
-        )}
+        {(c, ci) => {
+          const onlyInvite = () =>
+            !c.other && c.theme === "none" && c.parts.length === 1 && c.parts[0]?.t === "invite";
+          return (
+            <div
+              class={`msg-card card-theme-${onlyInvite() ? "invisible" : c.theme} card-size-${c.size} ${onlyInvite() ? "card-only-invite" : ""}`}
+              style={c.color && c.theme !== "invisible" && !onlyInvite() ? { "--card-accent": c.color } : undefined}
+            >
+              <For each={c.parts}>
+                {(part, pi) => <CardPartView part={part} cardSize={c.size} msgId={p.msgId} slot={`card-${ci()}-${pi()}`} />}
+              </For>
+              <Show when={c.other || !c.parts.length}><div class="msg-fallback">[卡片消息中有暂不支持显示的内容]</div></Show>
+            </div>
+          );
+        }}
       </For>
     </Show>
   );

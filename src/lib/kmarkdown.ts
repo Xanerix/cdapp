@@ -1,36 +1,32 @@
 import { isOopzPuaCp, isPrivateUseCp, oopzPuaName, singleEmoji } from "./emoji";
+import { parseInviteLink } from "./inviteLink";
+import { scanBareUrl } from "./kookAutoLink";
+import { mentionLabel, toPhrase } from "./kmarkdownPhrase";
+import {
+  ESCAPABLE,
+  FONT_THEMES,
+  type Block,
+  type FontTheme,
+  type Inline,
+  type Names,
+  type ParseOptions,
+  type PhraseInline,
+} from "./kmarkdownTypes";
 
-export type FontTheme = "primary" | "success" | "danger" | "warning" | "info" | "secondary" | "body" | "tips" | "pink" | "purple";
-export type ParseOptions = { oopz?: boolean };
-
-export type Inline =
-  | { t: "text"; v: string }
-  | { t: "br" }
-  | { t: "b" | "i" | "s" | "u" | "spl"; c: Inline[] }
-  | { t: "font"; theme: FontTheme; c: Inline[] }
-  | { t: "code"; v: string }
-  | { t: "link"; href: string; c: Inline[] }
-  | { t: "met"; id: string }
-  | { t: "rol"; id: string }
-  | { t: "chn"; id: string }
-  | { t: "emj"; name: string; id: string }
-  | { t: "oopz-emj"; hex: string; name: string }
-  | { t: "img"; key: string; w?: number; h?: number }
-  | { t: "sticker"; id: string };
-
-export type Block =
-  | { t: "p"; c: Inline[] }
-  | { t: "pre"; lang: string; v: string }
-  | { t: "quote"; c: Block[] }
-  | { t: "hr" };
-
-const FONT_THEMES = new Set<FontTheme>(["primary", "success", "danger", "warning", "info", "secondary", "body", "tips", "pink", "purple"]);
+export {
+  mentionLabel,
+  type Block,
+  type FontTheme,
+  type Inline,
+  type Names,
+  type ParseOptions,
+  type PhraseInline,
+};
 
 export const MAX_PARSE = 20_000;
 const MAX_DEPTH = 6;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const EMOJI_ID = /^[A-Za-z0-9_-]{1,64}(\/[A-Za-z0-9_-]{1,64}){1,2}$/;
-const ESCAPABLE = "\\`*_~()[]>-#+.!|{}<";
 
 export function safeUrl(raw: string): string | null {
   const s = raw.trim();
@@ -41,6 +37,11 @@ export function safeUrl(raw: string): string | null {
   } catch {
     return null;
   }
+}
+
+function oopzInviteHref(raw: string): string | null {
+  const parsed = parseInviteLink(raw);
+  return parsed?.platform === "oopz" ? parsed.url : null;
 }
 
 const EMOJI_BASE = typeof navigator !== "undefined" && /Windows|Android/.test(navigator.userAgent) ? "http://emoji.localhost/" : "emoji://localhost/";
@@ -137,15 +138,7 @@ export function inline(s: string, depth = 0, opts?: ParseOptions): Inline[] {
     return j;
   };
   let closes: Int32Array | null = null;
-  let nlAt = -2;
-  const ctx: LinkCtx = {
-    find,
-    closes: () => (closes ??= closeParens(s)),
-    newline: (from) => {
-      if (nlAt === -2 || (nlAt >= 0 && nlAt < from)) nlAt = s.indexOf("\n", from);
-      return nlAt;
-    },
-  };
+  const getCloses = () => (closes ??= closeParens(s));
 
   let i = 0;
   while (i < s.length) {
@@ -239,13 +232,19 @@ export function inline(s: string, depth = 0, opts?: ParseOptions): Inline[] {
         }
       }
     }
-    if (ch === "[") {
-      const link = parseLink(s, i, ctx);
+    if (!opts?.inLink && ch === "[") {
+      const link = parseLink(s, i, getCloses);
       if (link) {
-        const inner = depth < MAX_DEPTH ? inline(link.text, depth + 1, opts) : [{ t: "text" as const, v: link.text }];
-        const href = safeUrl(link.url);
-        if (href) push({ t: "link", href, c: inner.length ? inner : [{ t: "text", v: href }] });
-        else {
+        const href = safeUrl(link.url) ?? (isOopz ? oopzInviteHref(link.url) : null);
+        if (href) {
+          const linkOpts = opts?.inLink ? opts : { ...opts, inLink: true };
+          const inner: Inline[] =
+            link.text === link.url || depth >= MAX_DEPTH
+              ? [{ t: "text", v: link.text }]
+              : inline(link.text, depth + 1, linkOpts);
+          push({ t: "link", href, c: inner.length ? inner : [{ t: "text", v: href }] });
+        } else {
+          const inner = depth < MAX_DEPTH ? inline(link.text, depth + 1, opts) : [{ t: "text" as const, v: link.text }];
           for (const n of inner) push(n);
           buf += ` (${link.url})`;
         }
@@ -253,20 +252,30 @@ export function inline(s: string, depth = 0, opts?: ParseOptions): Inline[] {
         continue;
       }
     }
-    if ((ch === "h" || ch === "H") && /^https?:\/\//i.test(s.slice(i, i + 8)) && !/[\w/]/.test(s[i - 1] ?? "")) {
-      let j = i;
-      while (j < s.length && j - i < MAX_URL && !/[\s<>"'`\]()（）【】，。！？；：、]/.test(s[j])) j++;
-      const scanned = j;
-      while (j > i && /[.,;:!?*~]/.test(s[j - 1])) j--;
-      const raw = s.slice(i, j);
+    if (!opts?.inLink && (ch === "h" || ch === "H") && /^https?:\/\//i.test(s.slice(i, i + 8)) && !/[\w/]/.test(s[i - 1] ?? "") && !hasOddLeadingSlashes(s, i)) {
+      const { raw, end, scanned } = scanBareUrl(s, i, MAX_URL);
       const href = safeUrl(raw);
       if (href) {
         push({ t: "link", href, c: [{ t: "text", v: raw }] });
-        i = j;
+        i = end;
         continue;
       }
-      buf += s.slice(i, scanned);
-      i = scanned;
+      const next = Math.max(scanned, i + 1);
+      buf += s.slice(i, next);
+      i = next;
+      continue;
+    }
+    if (!opts?.inLink && isOopz && (ch === "o" || ch === "O") && /^oopz:\/\//i.test(s.slice(i, i + 7)) && !/[\w/]/.test(s[i - 1] ?? "") && !hasOddLeadingSlashes(s, i)) {
+      const { raw, end, scanned } = scanBareUrl(s, i, MAX_URL);
+      const href = oopzInviteHref(raw);
+      if (href) {
+        push({ t: "link", href, c: [{ t: "text", v: raw }] });
+        i = end;
+        continue;
+      }
+      const next = Math.max(scanned, i + 1);
+      buf += s.slice(i, next);
+      i = next;
       continue;
     }
     let wrapped = false;
@@ -305,6 +314,12 @@ export function inline(s: string, depth = 0, opts?: ParseOptions): Inline[] {
   return out;
 }
 
+function hasOddLeadingSlashes(s: string, idx: number): boolean {
+  let slashes = 0;
+  for (let k = idx - 1; k >= 0 && s[k] === "\\"; k--) slashes++;
+  return slashes % 2 === 1;
+}
+
 function closeAt(s: string, tok: string, from: number): number {
   let j = s.indexOf(tok, from);
   while (j >= 0) {
@@ -341,34 +356,31 @@ export function closeParens(s: string): Int32Array {
   return out;
 }
 
-type LinkCtx = { find: (tok: string, from: number) => number; closes: () => Int32Array; newline: (from: number) => number };
-
-function parseLink(s: string, i: number, ctx: LinkCtx) {
-  const mid = ctx.find("](", i + 1);
+function parseLink(s: string, i: number, closes: () => Int32Array) {
+  let mid = -1;
+  const limit = Math.min(s.length, i + 2001);
+  for (let k = i + 1; k < limit; k++) {
+    const c = s[k]!;
+    if (c === "\\") {
+      k++;
+      if (k < s.length && s[k] === "\n") return null;
+      continue;
+    }
+    if (c === "\n" || c === "[") return null;
+    if (c === "]") {
+      if (s[k + 1] === "(") {
+        mid = k;
+        break;
+      }
+      return null;
+    }
+  }
   if (mid < 0 || mid - i > 2000) return null;
-  const nl = ctx.newline(i + 1);
-  if (nl >= 0 && nl < mid) return null;
-  const close = ctx.closes()[mid + 2] ?? -1;
+  const close = closes()[mid + 2] ?? -1;
   if (close < 0 || close - mid > 4000) return null;
   const url = s.slice(mid + 2, close).replace(/\\(.)/g, (m, c: string) => (ESCAPABLE.includes(c) ? c : m));
   if (/\s/.test(url.trim()) || !url.trim()) return null;
   return { text: s.slice(i + 1, mid), url, end: close + 1 };
-}
-
-export type Names = {
-  user: (id: string) => string | undefined;
-  role: (id: string) => string | undefined;
-  channel: (id: string) => string | undefined;
-};
-
-export function mentionLabel(n: Inline & { t: "met" | "rol" | "chn" }, names: Names): string {
-  if (n.t === "met") {
-    if (n.id === "all") return "@全体成员";
-    if (n.id === "here") return "@在线成员";
-    return `@${names.user(n.id) ?? "未知用户"}`;
-  }
-  if (n.t === "rol") return `@${names.role(n.id) ?? "未知角色"}`;
-  return `#${names.channel(n.id) ?? "未知频道"}`;
 }
 
 export function toPlain(blocks: Block[], names: Names): string {
@@ -403,69 +415,6 @@ export function toPlain(blocks: Block[], names: Names): string {
   const text = parts.join("").replace(/\s+/g, " ").trim();
   if (!text && blocks.some((b) => b.t === "hr")) return "---";
   return text;
-}
-
-export type PhraseInline =
-  | { t: "text"; v: string }
-  | { t: "b" | "i" | "s" | "u"; c: PhraseInline[] }
-  | { t: "font"; theme: FontTheme; c: PhraseInline[] }
-  | { t: "code"; v: string }
-  | { t: "met"; id: string }
-  | { t: "rol"; id: string }
-  | { t: "chn"; id: string }
-  | { t: "emj"; name: string; id: string }
-  | { t: "oopz-emj"; hex: string; name: string };
-
-function inlinePlain(nodes: Inline[], names?: Names, preserveLines = false): string {
-  let out = "";
-  for (const n of nodes) {
-    switch (n.t) {
-      case "text": case "code": out += n.v; break;
-      case "br": out += preserveLines ? "\n" : " "; break;
-      case "emj": out += n.name; break;
-      case "oopz-emj": out += `[${n.name}]`; break;
-      case "img": out += "[图片]"; break;
-      case "sticker": out += "[贴纸]"; break;
-      case "met": case "rol": case "chn":
-        out += names ? mentionLabel(n, names) : n.t === "chn" ? "#未知频道" : "@未知用户";
-        break;
-      default: out += inlinePlain(n.c, names, preserveLines);
-    }
-  }
-  return out;
-}
-
-function toPhrase(nodes: Inline[], names?: Names, preserveLines = false): PhraseInline[] {
-  const out: PhraseInline[] = [];
-  for (const n of nodes) {
-    switch (n.t) {
-      case "text": case "code": case "emj": case "oopz-emj": case "met": case "rol": case "chn":
-        out.push(n);
-        break;
-      case "br":
-        out.push({ t: "text", v: preserveLines ? "\n" : " " });
-        break;
-      case "b": case "i": case "s": case "u":
-        out.push({ t: n.t, c: toPhrase(n.c, names, preserveLines) });
-        break;
-      case "font":
-        out.push({ t: "font", theme: n.theme, c: toPhrase(n.c, names, preserveLines) });
-        break;
-      case "link":
-        out.push(...toPhrase(n.c, names, preserveLines));
-        break;
-      case "spl":
-        out.push({ t: "text", v: inlinePlain(n.c, names, preserveLines) });
-        break;
-      case "img":
-        out.push({ t: "text", v: "[图片]" });
-        break;
-      case "sticker":
-        out.push({ t: "text", v: "[贴纸]" });
-        break;
-    }
-  }
-  return out;
 }
 
 export function parsePhrase(

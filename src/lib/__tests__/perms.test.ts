@@ -302,3 +302,40 @@ test("KOOK_CHANNEL_PERM_GROUPS 按频道类型过滤且对齐官方频道权限�
   expect(textGroups.map((x) => x.key)).toEqual(["general", "text"]);
   expect(textGroups.flatMap((x) => x.items).map((x) => x.bit)).toEqual([3, 5, 10, 11, 12, 13, 14, 17, 18]);
 });
+
+test("KOOK 邀请权限位对齐官方定义并遵守频道覆写与可见性门控", () => {
+  expect(Perm.MANAGE_GUILD).toBe(2);
+  expect(Perm.CREATE_INVITE).toBe(8);
+  expect(Perm.MANAGE_INVITES).toBe(16);
+
+  const plain = g({ roles: [role(0, Perm.VIEW)] });
+  expect(kookGuildCaps(plain)).toMatchObject({ canCreateInvite: false, manageInvites: false });
+  expect(kookChannelCaps(plain, "me", { id: "c1", type: "text" }).canCreateInvite).toBe(false);
+
+  const inviter = g({
+    myRoles: [7],
+    roles: [role(0, Perm.VIEW | Perm.CREATE_INVITE), role(7, Perm.MANAGE_INVITES)],
+  });
+  expect(kookGuildCaps(inviter)).toMatchObject({ canCreateInvite: true, manageInvites: true });
+  expect(kookChannelCaps(inviter, "me", { id: "c1", type: "text" }).canCreateInvite).toBe(true);
+  expect(
+    kookChannelCaps(inviter, "me", {
+      id: "c-deny-inv",
+      type: "text",
+      overwrites: [{ roleId: 0, allow: 0, deny: Perm.CREATE_INVITE }],
+    }).canCreateInvite,
+  ).toBe(false);
+  expect(
+    kookChannelCaps(inviter, "me", {
+      id: "c-deny-view",
+      type: "text",
+      overwrites: [{ roleId: 0, allow: 0, deny: Perm.VIEW }],
+    }).canCreateInvite,
+  ).toBe(false);
+  expect(
+    kookChannelCaps(inviter, "me", {
+      id: "c-unknown",
+      type: "unknown",
+    }).canCreateInvite,
+  ).toBe(false);
+});

@@ -1,9 +1,33 @@
+use std::collections::HashSet;
+
 use reqwest::Method;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::super::cache::CachedSticker;
+use super::invite_link::extract_oopz_code_list;
 use super::{OopzApi, now_micros_str, value_string};
 use crate::error::AppResult;
+
+const MAX_MESSAGE_DETAILS_BATCH: usize = 100;
+
+fn merge_detail_batch(merged: &mut Map<String, Value>, val: Value) {
+    let Value::Object(obj) = val else {
+        return;
+    };
+    for (k, v) in obj {
+        match v {
+            Value::Array(arr) => match merged.get_mut(&k) {
+                Some(Value::Array(existing)) => existing.extend(arr),
+                _ => {
+                    merged.insert(k, Value::Array(arr));
+                }
+            },
+            other => {
+                merged.entry(k).or_insert(other);
+            }
+        }
+    }
+}
 
 impl OopzApi {
     pub(crate) async fn messages_before(
@@ -32,7 +56,14 @@ impl OopzApi {
         is_dm: bool,
         items: &[(&str, &str)],
     ) -> AppResult<Value> {
-        if items.is_empty() {
+        let mut seen = HashSet::with_capacity(items.len());
+        let mut unique = Vec::with_capacity(items.len());
+        for &(id, kind) in items {
+            if !id.is_empty() && !kind.is_empty() && seen.insert((id, kind)) {
+                unique.push((id, kind));
+            }
+        }
+        if unique.is_empty() {
             return Ok(json!({ "images": [], "videos": [] }));
         }
         let path = if is_dm {
@@ -40,12 +71,17 @@ impl OopzApi {
         } else {
             "/im/session/v1/gimMessageDetails"
         };
-        let payload: Vec<Value> = items
-            .iter()
-            .map(|(id, kind)| json!({ "messageId": id, "type": kind }))
-            .collect();
-        let body = serde_json::to_string(&payload)?;
-        self.send_json(Method::POST, path, Some(&body)).await
+        let mut merged = Map::new();
+        for chunk in unique.chunks(MAX_MESSAGE_DETAILS_BATCH) {
+            let payload: Vec<Value> = chunk
+                .iter()
+                .map(|(id, kind)| json!({ "messageId": id, "type": kind }))
+                .collect();
+            let body = serde_json::to_string(&payload)?;
+            let val = self.send_json(Method::POST, path, Some(&body)).await?;
+            merge_detail_batch(&mut merged, val);
+        }
+        Ok(Value::Object(merged))
     }
 
     pub(crate) async fn official_stickers(&self) -> AppResult<Value> {
@@ -58,7 +94,15 @@ impl OopzApi {
         is_dm: bool,
         msg_ids: &[&str],
     ) -> AppResult<Value> {
-        if msg_ids.is_empty() {
+        let mut seen = HashSet::with_capacity(msg_ids.len());
+        let mut clean = Vec::with_capacity(msg_ids.len());
+        for raw in msg_ids {
+            let s = raw.trim();
+            if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && seen.insert(s) {
+                clean.push(s);
+            }
+        }
+        if clean.is_empty() {
             return Ok(Value::Array(Vec::new()));
         }
         let path = if is_dm {
@@ -66,8 +110,8 @@ impl OopzApi {
         } else {
             "/im/session/v1/gimReactions"
         };
-        let payload: Vec<Value> = msg_ids
-            .iter()
+        let payload: Vec<Value> = clean
+            .into_iter()
             .map(|id| json!({ "messageId": id }))
             .collect();
         let body = serde_json::to_string(&payload)?;
@@ -112,7 +156,13 @@ impl OopzApi {
         if is_voice {
             msg.insert("channelType".into(), Value::String("VOICE".into()));
         }
-        let body = serde_json::to_string(&json!({ "message": Value::Object(msg) }))?;
+        let code_list = extract_oopz_code_list(content);
+        let mut outer = Map::new();
+        outer.insert("message".into(), Value::Object(msg));
+        if !code_list.is_empty() {
+            outer.insert("codeList".into(), Value::Array(code_list));
+        }
+        let body = serde_json::to_string(&Value::Object(outer))?;
         let target = format!("/im/session/v2/sendGimMessage?{query}");
         self.send_json(Method::POST, &target, Some(&body)).await
     }

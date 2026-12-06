@@ -7,11 +7,13 @@ import {
   mem,
   mpage,
   resetOopzSession,
+  settle,
 } from "./helpers/sessionFixture";
 
 installSessionMocks();
 
 const {
+  channelById,
   enter,
   setOopzSession,
   enterWorkspace,
@@ -19,6 +21,7 @@ const {
   selectChannel,
   logout,
   onEvent,
+  submit,
   toGroups,
   groupById,
   categoryById,
@@ -37,6 +40,7 @@ const {
 } = await import("../session");
 const { OopzPrivilege, Perm } = await import("../../lib/perms");
 const { modPerms, moveTargets } = await import("../moderation");
+const { resetInviteModals } = await import("../invite");
 const { ui } = await import("../ui");
 
 const KOOK_PERMS = Perm.VIEW | Perm.SEND | Perm.REACT | Perm.VOICE_CONNECT;
@@ -55,7 +59,10 @@ const BASE_OA = {
 };
 
 beforeAll(() => installSessionMocks());
-beforeEach(() => resetOopzSession(logout, KOOK_PERMS));
+beforeEach(async () => {
+  resetInviteModals();
+  await resetOopzSession(logout, KOOK_PERMS);
+});
 
 function oopzSys(type: string, body: Record<string, unknown>, targetId = "og1") {
   onEvent({
@@ -333,4 +340,87 @@ test("toGroups 保留空分组与完整频道元数据，canManageAnyChannel 支
   expect(guildCapsOf("kg1")?.manageChannels).toBe(false);
   expect(categoryCapsIn("kg1", "kook", groupById("kg1", "cat-1")!)?.canManagePermissions).toBe(true);
   expect(canManageAnyChannel("kg1")).toBe(true);
+});
+
+test("OOPZ 文字频道收到或发送邀请再收到普通消息时 preview 始终保持 undefined，KOOK 文字频道正常更新 preview", async () => {
+  auto.me = () => ({ id: "k1", username: "kooker" });
+  auto.send_message = ({ platform }) =>
+    platform === "oopz"
+      ? { id: "om-out-1", msg_id: "om-out-1", msg_timestamp: 300, raw_timestamp: "300000" }
+      : { msg_id: "km-out-1", msg_timestamp: 400 };
+  auto.oopz_invite_detail = ({ code }) => ({
+    valid: true,
+    expired: false,
+    code,
+    itemType: "AREA",
+    areaId: "og1",
+    areaName: "测试域",
+    areaAvatar: "",
+    banner: "",
+    desc: "",
+    channelId: "",
+    channelName: "",
+    channelType: "",
+  });
+
+  await enter({ id: "k1", username: "kooker" });
+  setOopzSession({ uid: "o1", pid: "1001", name: "我自己", avatar: "" });
+  await enterWorkspace();
+  await settle();
+  await selectGuild("og1");
+  await selectChannel("ot1");
+  expect(channelById("ot1")?.channel.preview).toBeUndefined();
+
+  onEvent({
+    platform: "oopz",
+    channelType: "GROUP",
+    type: "CHANNEL_MSG",
+    toUserId: "ot1",
+    msgId: "om-inv-1",
+    msgTimestamp: 100,
+    fromUserId: "ou2",
+    content: { type: 1, content: "https://oopz.cn/i/OInv01" },
+    extra: {
+      type: 1,
+      guild_id: "og1",
+      author: { id: "ou2", username: "队友" },
+      embeds: [{ t: "oopz-invite", code: "OInv01", url: "https://oopz.cn/i/OInv01", name: "测试域", avatar: null, expired: false }],
+    },
+  });
+  await settle();
+  expect(channelById("ot1")?.channel.preview).toBeUndefined();
+
+  expect(submit(ui.target, "https://oopz.cn/i/OInv02")).toBe(true);
+  await settle();
+  expect(channelById("ot1")?.channel.preview).toBeUndefined();
+
+  onEvent({
+    platform: "oopz",
+    channelType: "GROUP",
+    type: "CHANNEL_MSG",
+    toUserId: "ot1",
+    msgId: "om-txt-2",
+    msgTimestamp: 350,
+    fromUserId: "ou2",
+    content: { type: 1, content: "后续普通消息" },
+    extra: { type: 1, guild_id: "og1", author: { id: "ou2", username: "队友" } },
+  });
+  await settle();
+  expect(channelById("ot1")?.channel.preview).toBeUndefined();
+
+  await selectGuild("kg1");
+  await selectChannel("kt1");
+  onEvent({
+    type: "CHANNEL_MSG",
+    toUserId: "kt1",
+    msgId: "km-inv-1",
+    msgTimestamp: 500,
+    content: JSON.stringify({ content: "https://kook.vip/KInv01" }),
+    extra: JSON.stringify({ type: 9, author: { id: "u2", username: "Alice" } }),
+  });
+  expect(channelById("kt1")?.channel.preview).toBe("Alice：[服务器邀请]");
+
+  expect(submit(ui.target, "https://kook.vip/KInv02")).toBe(true);
+  await settle();
+  expect(channelById("kt1")?.channel.preview).toBe("kooker：[服务器邀请]");
 });

@@ -1,11 +1,13 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, MsgType, type Platform, type Raw } from "../../lib/api";
+import { parseStandaloneInviteText } from "../../lib/inviteLink";
+import { hydrateMessageInviteEmbeds } from "../inviteCache";
 import type { Message } from "../types";
 import { voiceNetworkBack, voicePlatform } from "../voice";
 import { ui, currentChannelId } from "../ui";
 import { isUnjoinedKookVoice, loadAccess } from "./access";
 import { expire, expireOopz } from "./auth";
-import { applyMessageExtras, parse, parseMsgType, remember, stamp, toQuote, toUser } from "./convert";
+import { applyMessageExtras, parse, parseMsgType, plainContent, remember, stamp, toQuote, toUser } from "./convert";
 import { dmPlatform, loadDms, onPrivate, refreshDm } from "./dm";
 import { dropSelfFromVoice, liveOf, onLiveStatus, onNotification, onSystem, onVoicePresence } from "./gatewayEvents";
 import { append, refreshLatest } from "./history";
@@ -116,7 +118,7 @@ export async function resync(quiet = false, platform?: Platform) {
   failed += (await activations).filter((ok) => !ok).length;
   failed += (await accesses).filter((ok) => !ok).length;
   if (!same()) return;
-  if (!(await syncUnread(targets.length === 1 ? targets[0] : undefined))) failed++;
+  failed += (await Promise.all(targets.map((p) => syncUnread(p)))).filter((ok) => !ok).length;
   if (!same()) return;
   for (const p of targets) syncPending[p] = false;
   if (failed) diag(`补偿完成，${failed} 项失败`, "warn");
@@ -260,8 +262,23 @@ export function onEvent(d: Raw) {
       ...(rawTimestamp ? { rawTimestamp } : {}),
     };
     applyMessageExtras(msg, extra);
-    if (typeof extra.last_msg_content === "string") setPreview(channelId, extra.last_msg_content);
+    if (platform === "kook") {
+      const hasInviteEmbed = Boolean(
+        msg.embeds?.some((e) => e.t === "kook-invite" || e.t === "oopz-invite"),
+      );
+      if (hasInviteEmbed || parseStandaloneInviteText(msg.content)) {
+        const pText = plainContent(msg.type, msg.content, msg.attachment, msg.item, {
+          sticker: msg.sticker,
+          oopz: false,
+          embeds: msg.embeds,
+        });
+        setPreview(channelId, msg.name ? `${msg.name}：${pText}` : pText);
+      } else if (typeof extra.last_msg_content === "string") {
+        setPreview(channelId, extra.last_msg_content);
+      }
+    }
     append(channelId, msg);
+    void hydrateMessageInviteEmbeds(channelId, msg, platform);
     if (author.id === platformMeId(platform)) return;
     noteUnread(channelId, guildId, createAt, 0);
   }

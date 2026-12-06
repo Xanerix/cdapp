@@ -111,9 +111,11 @@ fn handle_edit_frame(body: &Value, is_guild: bool, cache: &OopzCache) -> Vec<Gat
         "msg_id": msg_id,
         "content": text,
         "updated_at": updated_at,
-        "embeds": embeds,
         "oopzStickers": Value::Object(official_stickers)
     });
+    if !embeds.is_empty() {
+        payload["embeds"] = Value::Array(embeds);
+    }
     if !mention_part.is_empty() {
         payload["kmarkdown"] = json!({ "mention_part": mention_part });
     }

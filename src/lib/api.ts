@@ -16,6 +16,7 @@ import {
 } from "./api/invoke";
 import { kookChannelApi, type ChannelKind } from "./api/kookChannel";
 import { oopzChannelApi } from "./api/oopzChannel";
+import { inviteApi } from "./api/invite";
 
 export {
   errorKind,
@@ -29,6 +30,7 @@ export {
 export type { ChannelKind, GuildAccess as GuildAccessDto, OopzChannelAccess, Role as RoleDto, RoleKind };
 export * from "./api/kookChannel";
 export * from "./api/oopzChannel";
+export * from "./api/invite";
 
 export type QrStatus =
   | { status: "waiting" | "scanned" | "unknown" }
@@ -429,4 +431,5 @@ export const api = {
   setEffectEnabled: (id: number, on: boolean) => invoke<void>("set_effect_enabled", { id, on }),
   ...kookChannelApi,
   ...oopzChannelApi,
+  ...inviteApi,
 };

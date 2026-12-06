@@ -11,8 +11,10 @@ import {
   dissolveFolder,
   dmUnreadTotal,
   expandAllFolders,
+  guildCapsOf,
   guildOfAny,
   guildUnread,
+  loadAccess,
   loadFolders,
   loadOopzGuilds,
   loadOpenFolders,
@@ -32,7 +34,13 @@ import { GuildScreenMark, GuildVoiceMark } from "../common/icons";
 import Avatar from "../common/Avatar";
 import Collapse from "../common/Collapse";
 import GuildIcon from "../common/GuildIcon";
-import GuildFolderMenu, { type FolderMenuTarget } from "./guild/GuildFolderMenu";
+import { resolveMenuRestoreEl } from "../common/ContextMenu";
+import { openInviteManageModal, openInviteModal } from "../../stores/invite";
+import { closeUserCard } from "../../stores/userCard";
+import GuildFolderMenu, {
+  type FolderMenuTarget,
+  type GuildMenuTarget,
+} from "./guild/GuildFolderMenu";
 import GuildFolderModal from "./guild/GuildFolderModal";
 import { useGuildDrag } from "./guild/useGuildDrag";
 
@@ -161,7 +169,13 @@ export default function GuildBar() {
     folders().some((f) => session.openFolders[f.platform].includes(f.id)),
   );
 
-  const [menu, setMenu] = createSignal<{ x: number; y: number; folder: FolderMenuTarget | null } | null>(null);
+  const [menu, setMenu] = createSignal<{
+    x: number;
+    y: number;
+    guild: GuildMenuTarget | null;
+    folder: FolderMenuTarget | null;
+    restoreEl: HTMLElement | null;
+  } | null>(null);
   const [editing, setEditing] = createSignal<FolderMenuTarget | null>(null);
 
   createEffect(() => {
@@ -181,10 +195,43 @@ export default function GuildBar() {
     },
   );
 
-  const openMenu = (e: MouseEvent, folder: FolderMenuTarget | null) => {
-    if (!folder && !canExpandAll() && !canCollapseAll()) return;
+  createEffect(() => {
+    if (ui.settings !== null || session.phase !== "ready") {
+      setMenu(null);
+      setEditing(null);
+    }
+  });
+
+  const openMenu = (
+    e: MouseEvent,
+    folder: FolderMenuTarget | null,
+    guildTarget: GuildMenuTarget | null = null,
+  ) => {
+    if (guildTarget) {
+      if (guildTarget.platform === "kook") {
+        const st = session.access[guildTarget.guildId]?.status;
+        if (st !== "ready") {
+          void loadAccess(guildTarget.guildId);
+        } else {
+          const gc = guildCapsOf(guildTarget.guildId);
+          if (
+            !gc?.canCreateInvite &&
+            !gc?.manageInvites &&
+            !folder &&
+            !canExpandAll() &&
+            !canCollapseAll()
+          ) {
+            return;
+          }
+        }
+      }
+    } else if (!folder && !canExpandAll() && !canCollapseAll()) {
+      return;
+    }
+    const restoreEl = resolveMenuRestoreEl(e);
     e.preventDefault();
     e.stopPropagation();
+    closeUserCard(false);
     let x = e.clientX;
     let y = e.clientY;
     if (x === 0 && y === 0 && e.currentTarget instanceof Element) {
@@ -192,7 +239,7 @@ export default function GuildBar() {
       x = r.right + 4;
       y = r.top;
     }
-    setMenu({ x, y, folder });
+    setMenu({ x, y, guild: guildTarget, folder, restoreEl });
   };
 
   const bottomUser = () => session.me ?? (session.oopz ? { id: session.oopz.uid, name: session.oopz.name || "OOPZ", avatar: session.oopz.avatar || undefined, online: true } : null);
@@ -223,7 +270,14 @@ export default function GuildBar() {
                       dropZone={drag.topZone(g().key)}
                       onPointerDown={(e) => drag.start(e, src())}
                       onClickGuild={() => !drag.wasRecentDrag() && void selectGuild(g().id)}
-                      onContextMenu={(e) => openMenu(e, null)}
+                      onContextMenu={(e) => {
+                        const found = session.guilds.find((x) => x.id === g().id);
+                        openMenu(e, null, {
+                          platform: g().platform,
+                          guildId: g().id,
+                          name: found?.name ?? "",
+                        });
+                      }}
                     />
                   );
                 }}
@@ -303,7 +357,14 @@ export default function GuildBar() {
                                   dropZone={drag.memberZone(f().platform, f().id, id)}
                                   onPointerDown={(e) => drag.start(e, mSrc())}
                                   onClickGuild={() => !drag.wasRecentDrag() && void selectGuild(id)}
-                                  onContextMenu={(e) => openMenu(e, folderTarget())}
+                                  onContextMenu={(e) => {
+                                    const found = session.guilds.find((x) => x.id === id);
+                                    openMenu(e, folderTarget(), {
+                                      platform: f().platform,
+                                      guildId: id,
+                                      name: found?.name ?? "",
+                                    });
+                                  }}
                                 />
                               );
                             }}
@@ -341,14 +402,29 @@ export default function GuildBar() {
       <Show when={drag.active()}>
         {(a) => <DragGhost source={a().source} x={a().x} y={a().y} rail={rail()} />}
       </Show>
-      <Show when={menu()}>
+      <Show when={menu()} keyed>
         {(m) => (
           <GuildFolderMenu
-            x={m().x}
-            y={m().y}
-            folder={m().folder}
+            x={m.x}
+            y={m.y}
+            guild={m.guild}
+            folder={m.folder}
+            restoreEl={m.restoreEl}
             canExpandAll={canExpandAll()}
             canCollapseAll={canCollapseAll()}
+            onInviteGuild={(g) =>
+              openInviteModal({
+                platform: g.platform,
+                guildId: g.guildId,
+                guildName: g.name,
+              })
+            }
+            onManageInvites={(g) =>
+              openInviteManageModal({
+                guildId: g.guildId,
+                guildName: g.name,
+              })
+            }
             onSettings={(f) => setEditing(f)}
             onDissolve={(f) => void dissolveFolder(f.platform, f.folderId)}
             onExpandAll={expandAllFolders}
@@ -357,14 +433,14 @@ export default function GuildBar() {
           />
         )}
       </Show>
-      <Show when={editing()}>
+      <Show when={editing()} keyed>
         {(f) => (
           <GuildFolderModal
-            platform={f().platform}
-            folderId={f().folderId}
-            initialName={f().name}
-            initialColor={f().color}
-            onSave={(name, color) => updateFolderSettings(f().platform, f().folderId, name, color)}
+            platform={f.platform}
+            folderId={f.folderId}
+            initialName={f.name}
+            initialColor={f.color}
+            onSave={(name, color) => updateFolderSettings(f.platform, f.folderId, name, color)}
             onClose={() => setEditing(null)}
           />
         )}

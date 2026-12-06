@@ -56,7 +56,7 @@
 .ep-lock { position: absolute; right: 1px; bottom: 1px; display: flex; padding: 1px; border-radius: 50%;
   background: var(--c-float); color: var(--c-text-2); box-shadow: 0 0 0 1px var(--c-line); }
 .emoji-name { color: var(--c-text-2); }
-.tip { position: fixed; z-index: 50; transform: translate(-50%, -100%); width: max-content; max-width: 280px; padding: 4px 8px; border-radius: 6px;
+.tip { position: fixed; inset: auto; z-index: 50; margin: 0; border: 0; overflow: visible; transform: translate(-50%, -100%); width: max-content; max-width: 280px; padding: 4px 8px; border-radius: 6px;
   background: var(--c-tooltip); color: var(--c-tooltip-text); font-size: 12px; line-height: 16px; pointer-events: none; overflow-wrap: anywhere;
   filter: drop-shadow(var(--shadow-tip)); }
 .tip.below { transform: translate(-50%, 0); }

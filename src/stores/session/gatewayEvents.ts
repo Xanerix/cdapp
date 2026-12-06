@@ -1,16 +1,17 @@
 import type { Platform, Raw } from "../../lib/api";
-import { Kind } from "../../lib/content";
+import { isText, Kind, parseEmbeds, parseOopzStickers } from "../../lib/content";
+import { hydrateMessageInviteEmbeds } from "../inviteCache";
 import { voice, voiceActive, voicePlatform } from "../voice";
 import { Effect, playEffect } from "../effects";
 import { ui, currentChannelId, currentChatCode } from "../ui";
 import { enterVoice, loadAccess } from "./access";
 import { parseMsgType, plainContent, toLive, voiceUsers } from "./convert";
-import { dmPlatform, loadDms, noteDmRead } from "./dm";
+import { dmLoads, dmPlatform, loadDms, noteDmRead } from "./dm";
 import { applyReaction, onUpdated, removeMessage } from "./edit";
 import { applyRemoteKookFolders } from "./folders";
 import { invalidateMembers, onUserList, patchMember, refreshMembers } from "./members";
 import { refreshGuild, reloadChannels, visited } from "./nav";
-import { channelById, channelPlatform, dmKey, guildOf, guildOfAny, guildPlatform, platformMeId, session, setSession } from "./state";
+import { channelById, channelPlatform, dmKey, dmLatestMsg, guildOf, guildOfAny, guildPlatform, platformMeId, session, setSession } from "./state";
 import { noteRead, noteUnread, windowActive } from "./unread";
 
 export function onVoicePresence(body: Raw, joined: boolean) {
@@ -231,29 +232,94 @@ export function onSystem(c: Raw | null, target = "", platformHint?: Platform) {
       const code = String(body.code ?? "");
       const id = String(body.rong_id ?? body.msg_id ?? "");
       if (!code || !id) break;
-      onUpdated(dmKey(code), id, body);
-      const list = session.messages[dmKey(code)];
+      const key = dmKey(code);
+      const plat = platformHint ?? dmPlatform(code);
+      onUpdated(key, id, body);
+      const list = session.messages[key];
       const i = session.dms.findIndex((c) => c.code === code);
-      const last = list?.[list.length - 1];
-      if (i >= 0 && last?.id === id) {
-        const plat = platformHint ?? dmPlatform(code);
-        setSession(
-          "dms",
-          i,
-          "preview",
-          plainContent(parseMsgType(body.type, last.type, Kind.KMARKDOWN), String(body.content ?? ""), last.attachment, last.item, {
-            sticker: Boolean(body.sticker ?? last.sticker),
-            oopz: plat === "oopz",
-          }),
-        );
+      if (list) {
+        const last = list[list.length - 1];
+        if (!session.history[key]?.newer && last?.id === id) {
+          dmLatestMsg.set(code, { ...last });
+          if (i >= 0) {
+            setSession(
+              "dms",
+              i,
+              "preview",
+              plainContent(
+                parseMsgType(body.type, last.type, Kind.KMARKDOWN),
+                last.content,
+                last.attachment,
+                last.item,
+                {
+                  sticker: Boolean(body.sticker ?? last.sticker),
+                  oopz: plat === "oopz",
+                  embeds: last.embeds,
+                },
+              ),
+            );
+          }
+        }
+        break;
+      }
+      const tracked = dmLatestMsg.get(code);
+      if (tracked?.id === id) {
+        const at = Number(body.updated_at ?? 0) || Date.now();
+        const nextContent = String(body.content ?? "");
+        const changed = nextContent !== tracked.content;
+        const hasEmbeds = body.embeds !== undefined;
+        const nextEmbeds = hasEmbeds
+          ? parseEmbeds(body.embeds)
+          : changed && isText(tracked.type)
+            ? undefined
+            : tracked.embeds;
+        const hasStickers = body.oopzStickers !== undefined;
+        const nextStickers = hasStickers
+          ? parseOopzStickers(body.oopzStickers)
+          : tracked.oopzStickers;
+        const nextType = parseMsgType(body.type, tracked.type, Kind.KMARKDOWN);
+        const nextSticker =
+          body.sticker !== undefined ? Boolean(body.sticker) : tracked.sticker;
+        const nextMsg = {
+          ...tracked,
+          type: nextType,
+          content: nextContent,
+          updatedAt: at,
+          embeds: nextEmbeds,
+          oopzStickers: nextStickers,
+          ...(nextSticker !== undefined ? { sticker: nextSticker } : {}),
+        };
+        if (i >= 0 && session.dms[i]!.latestAt > nextMsg.createAt) {
+          dmLatestMsg.delete(code);
+          break;
+        }
+        dmLatestMsg.set(code, nextMsg);
+        if (i >= 0) {
+          setSession(
+            "dms",
+            i,
+            "preview",
+            plainContent(nextMsg.type, nextMsg.content, nextMsg.attachment, nextMsg.item, {
+              sticker: nextMsg.sticker,
+              oopz: plat === "oopz",
+              embeds: nextMsg.embeds,
+            }),
+          );
+        }
+        if (!nextMsg.embeds?.length) {
+          void hydrateMessageInviteEmbeds(key, nextMsg, plat);
+        }
+      } else if (!tracked && !dmLoads.has(key) && session.dmList.loaded) {
+        void loadDms(false, plat);
       }
       break;
     }
     case "private_message_deleted": {
       const code = String(body.code ?? "");
       const id = String(body.rong_id ?? body.msg_id ?? "");
+      const plat = platformHint ?? (code ? dmPlatform(code) : "kook");
       if (code && id) removeMessage(dmKey(code), id);
-      if (code && session.dmList.loaded) void loadDms();
+      if (code && plat === "kook" && session.dmList.loaded) void loadDms(false, "kook");
       break;
     }
     case "private_add_reaction":

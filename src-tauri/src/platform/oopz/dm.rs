@@ -10,11 +10,11 @@ use super::hydrate::{
 use super::parse::{build_person_map, cache_person_map, int_field, parse_person_flags, str_field};
 use crate::commands::{AppState, expire_oopz, oopz_api_and_cache, with_oopz};
 use crate::error::{AppError, AppResult};
-use crate::oopz::api::OopzApi;
+use crate::oopz::api::{OopzApi, is_single_oopz_invite_text};
 use crate::oopz::cache::{CachedMessage, CachedPerson, OopzCache};
 use crate::oopz::gateway::{
-    extract_oopz_mention_uids, parse_oopz_image_markers, parse_oopz_sticker_markers,
-    render_oopz_preview_text, timestamp_to_ms,
+    extract_oopz_mention_uids, normalize_oopz_cards, parse_oopz_image_markers,
+    parse_oopz_sticker_markers, render_oopz_preview_text, timestamp_to_ms,
 };
 
 fn att_type_upper(att: &Value) -> String {
@@ -39,6 +39,22 @@ pub(super) fn format_dm_preview(msg: &Value, cache: &OopzCache) -> String {
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     let first_att_type = atts.first().map(att_type_upper).unwrap_or_default();
+    let cards = normalize_oopz_cards(msg);
+    if !cards.is_empty() {
+        let name = cards[0]
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        return if name.is_empty() {
+            "[域邀请]".into()
+        } else {
+            format!("[域邀请] {name}")
+        };
+    }
+    if is_single_oopz_invite_text(raw_text) {
+        return "[域邀请]".into();
+    }
     if raw_type == "STICKER"
         || (raw_text.trim().is_empty() && atts.len() == 1 && first_att_type == "STICKER")
         || parse_oopz_sticker_markers(raw_text).1

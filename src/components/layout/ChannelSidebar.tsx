@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSelector, createSignal } from "solid-js";
 import { Portal } from "solid-js/web";
 import Plus from "lucide-solid/icons/plus";
+import UserPlus from "lucide-solid/icons/user-plus";
 import { api } from "../../lib/api";
 import type { ChannelSortPlan } from "../../lib/channelSort";
 import type { Guild, Platform } from "../../stores/types";
@@ -16,7 +17,9 @@ import {
   session,
 } from "../../stores/session";
 import { DM_VIEW, currentChannelId, ui } from "../../stores/ui";
+import { openInviteModal } from "../../stores/invite";
 import { closeUserCard } from "../../stores/userCard";
+import { resolveMenuRestoreEl } from "../common/ContextMenu";
 import { ChannelSkeleton } from "../common/Skeleton";
 import KookChannelMenu, {
   hasKookMenuActions,
@@ -39,8 +42,8 @@ import { useChannelDrag } from "./sidebar/useChannelDrag";
 const EMPTY_GUILD: Guild = { id: "", name: "", groups: [] };
 
 type SidebarMenuState =
-  | { platform: "kook"; x: number; y: number; target: KookMenuTarget }
-  | { platform: "oopz"; x: number; y: number; target: OopzMenuTarget };
+  | { platform: "kook"; x: number; y: number; target: KookMenuTarget; restoreEl: HTMLElement | null }
+  | { platform: "oopz"; x: number; y: number; target: OopzMenuTarget; restoreEl: HTMLElement | null };
 
 function menuCoords(e: MouseEvent): { x: number; y: number } {
   if (e.clientX === 0 && e.clientY === 0 && e.currentTarget instanceof Element) {
@@ -86,6 +89,8 @@ export default function ChannelSidebar() {
     return Boolean(gc && (gc.manageChannels || gc.manageCategories));
   });
 
+  const canHeaderInvite = createMemo(() => Boolean(guildCaps()?.canCreateInvite));
+
   const openMenu = (
     e: MouseEvent,
     target: KookMenuTarget | OopzMenuTarget,
@@ -95,20 +100,22 @@ export default function ChannelSidebar() {
     if (p === "oopz") {
       const t = target as OopzMenuTarget;
       if (!hasOopzMenuActions(t)) return;
+      const restoreEl = resolveMenuRestoreEl(e);
       e.preventDefault();
       e.stopPropagation();
       closeUserCard(false);
       const pos = coords ?? menuCoords(e);
-      setMenu({ platform: "oopz", x: pos.x, y: pos.y, target: t });
+      setMenu({ platform: "oopz", x: pos.x, y: pos.y, target: t, restoreEl });
       return;
     }
     const t = target as KookMenuTarget;
     if (!hasKookMenuActions(t)) return;
+    const restoreEl = resolveMenuRestoreEl(e);
     e.preventDefault();
     e.stopPropagation();
     closeUserCard(false);
     const pos = coords ?? menuCoords(e);
-    setMenu({ platform: "kook", x: pos.x, y: pos.y, target: t });
+    setMenu({ platform: "kook", x: pos.x, y: pos.y, target: t, restoreEl });
   };
 
   const openHeaderMenuFromButton = (e: MouseEvent) => {
@@ -171,6 +178,14 @@ export default function ChannelSidebar() {
     drag.cancel();
   });
 
+  createEffect(() => {
+    if (ui.settings !== null || session.phase !== "ready") {
+      setMenu(null);
+      setModal(null);
+      drag.cancel();
+    }
+  });
+
   const showLooseDrop = createMemo(() => {
     const a = drag.active();
     return Boolean(a && a.source.kind === "channel" && a.source.groupId !== null);
@@ -193,6 +208,26 @@ export default function ChannelSidebar() {
             <span class="platform-tag">{platform() === "oopz" ? "OOPZ" : "KOOK"}</span>
           </Show>
         </div>
+        <Show when={canHeaderInvite()}>
+          <button
+            type="button"
+            class="icon-btn sidebar-add-btn"
+            data-sidebar-invite="true"
+            data-tip="邀请其他人"
+            aria-label="邀请其他人"
+            onClick={() => {
+              const g = guild();
+              if (!g.id) return;
+              openInviteModal({
+                platform: platform(),
+                guildId: g.id,
+                guildName: g.name,
+              });
+            }}
+          >
+            <UserPlus size={16} stroke-width={2} />
+          </button>
+        </Show>
         <Show when={canHeaderManage()}>
           <button
             type="button"
@@ -282,24 +317,26 @@ export default function ChannelSidebar() {
         )}
       </Show>
 
-      <Show when={menu()}>
+      <Show when={menu()} keyed>
         {(m) => (
           <Show
-            when={m().platform === "oopz"}
+            when={m.platform === "oopz"}
             fallback={
               <KookChannelMenu
-                x={m().x}
-                y={m().y}
-                target={m().target as KookMenuTarget}
+                x={m.x}
+                y={m.y}
+                target={m.target as KookMenuTarget}
+                restoreEl={m.restoreEl}
                 onAction={(act) => setModal(modalForKookAction(act))}
                 onClose={() => setMenu(null)}
               />
             }
           >
             <OopzChannelMenu
-              x={m().x}
-              y={m().y}
-              target={m().target as OopzMenuTarget}
+              x={m.x}
+              y={m.y}
+              target={m.target as OopzMenuTarget}
+              restoreEl={m.restoreEl}
               onAction={(act) => setModal(modalForOopzAction(act))}
               onClose={() => setMenu(null)}
             />

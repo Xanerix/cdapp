@@ -392,3 +392,81 @@ fn expire_invokes_on_kook_expired_after_unlock_and_reset_preserves_callback() {
     assert!(super::expire(&state, "tok2"));
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn dual_login_routing_disambiguates_kook_and_oopz_ids_under_either_active_platform() {
+    use crate::oopz::auth::{OopzCredential, OopzSession};
+    use crate::platform::{MessageContext, Platform};
+
+    let s = Mutex::new(AppState {
+        token: Some("kook-tok".into()),
+        oopz: Some(OopzSession {
+            cred: OopzCredential {
+                uid: "9f5f0908ee7f4e67a98b687174645d23".into(),
+                signature: "sig".into(),
+                device_id: "dev".into(),
+                ..Default::default()
+            },
+        }),
+        ..AppState::default()
+    });
+    s.lock()
+        .unwrap()
+        .oopz_cache
+        .remember_dm_target("dm01", "peer1");
+
+    let kook_guild = "3671191068723083";
+    let kook_chan = "7788990011223344";
+    let kook_user = "1009115759";
+    let kook_dm = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    let kook_uuid = "550e8400-e29b-41d4-a716-446655440000";
+    let oopz_area = "01M7MJVY1B3NP2YTKKG6NES081";
+    let oopz_chan = "01JABCDEFGHJKMNPQRSTVWXYZ2";
+    let oopz_dm = "01JABCDEFGHJKMNPQRSTVWXYZ9";
+    let oopz_uid = "9f5f0908ee7f4e67a98b687174645d23";
+    let oopz_msg = "1735000000123";
+    let dm = |c, m, u| resolve_platform_for_dm(&s, c, m, u, None).unwrap();
+    let msg = |id, ctx: &MessageContext| resolve_platform_for_message(&s, id, ctx, None).unwrap();
+
+    for active in [Some(Platform::Oopz), Some(Platform::Kook)] {
+        s.lock().unwrap().active_platform = active;
+        assert_eq!(
+            resolve_platform_for_guild(&s, kook_guild, None).unwrap(),
+            Platform::Kook
+        );
+        assert_eq!(
+            resolve_platform_for_guild(&s, oopz_area, None).unwrap(),
+            Platform::Oopz
+        );
+        assert_eq!(
+            resolve_platform_for_channel(&s, kook_chan, None).unwrap(),
+            Platform::Kook
+        );
+        assert_eq!(
+            resolve_platform_for_channel(&s, oopz_chan, None).unwrap(),
+            Platform::Oopz
+        );
+
+        let empty_ctx = MessageContext::default();
+        assert_eq!(msg(kook_uuid, &empty_ctx), Platform::Kook);
+        assert_eq!(msg(oopz_msg, &empty_ctx), Platform::Oopz);
+        let kook_ch_ctx = MessageContext {
+            channel_id: Some(kook_chan.into()),
+            ..MessageContext::default()
+        };
+        assert_eq!(msg("custom-id", &kook_ch_ctx), Platform::Kook);
+        let oopz_gd_ctx = MessageContext {
+            guild_id: Some(oopz_area.into()),
+            ..MessageContext::default()
+        };
+        assert_eq!(msg(kook_uuid, &oopz_gd_ctx), Platform::Oopz);
+
+        assert_eq!(dm(Some(kook_dm), None, None), Platform::Kook);
+        assert_eq!(dm(Some(oopz_dm), None, None), Platform::Oopz);
+        assert_eq!(dm(Some("dm01"), None, None), Platform::Oopz);
+        assert_eq!(dm(None, None, Some(oopz_uid)), Platform::Oopz);
+        assert_eq!(dm(None, None, Some(kook_user)), Platform::Kook);
+        assert_eq!(dm(None, Some(kook_uuid), None), Platform::Kook);
+        assert_eq!(dm(None, Some(oopz_msg), None), Platform::Oopz);
+    }
+}

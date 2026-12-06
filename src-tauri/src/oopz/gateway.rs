@@ -1,4 +1,5 @@
 mod area_events;
+mod cards;
 mod dispatch;
 mod markers;
 mod normalize;
@@ -9,8 +10,11 @@ mod tests;
 #[cfg(test)]
 mod tests_area;
 #[cfg(test)]
+mod tests_invite;
+#[cfg(test)]
 mod tests_render;
 
+pub(crate) use self::cards::normalize_oopz_cards;
 pub(crate) use self::markers::{
     extract_oopz_mention_uids, is_oopz_image_message, parse_oopz_image_markers,
     parse_oopz_sticker_markers, render_oopz_preview_text,

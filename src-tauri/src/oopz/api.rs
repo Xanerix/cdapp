@@ -1,5 +1,7 @@
 mod area;
 #[cfg(test)]
+mod area_batch_tests;
+#[cfg(test)]
 mod area_tests;
 mod auth;
 mod channel;
@@ -9,7 +11,13 @@ mod channel_setting;
 mod channel_tests;
 mod cos;
 mod im;
+mod invite;
+mod invite_link;
+#[cfg(test)]
+mod invite_tests;
 mod message;
+#[cfg(test)]
+mod message_tests;
 #[cfg(test)]
 mod tests;
 mod user;
@@ -18,6 +26,8 @@ mod voice;
 pub use self::channel::{OopzChannelCreateReq, OopzChannelDragGroup};
 pub(crate) use self::channel::{find_system_group_id, find_system_group_id_in_slice};
 pub use self::channel_setting::{OopzChannelSetting, OopzChannelSettingEdit, OopzMemberItem};
+pub use self::invite::{OopzFriendItem, OopzInviteGenerated, OopzInvitePreview};
+pub(crate) use self::invite_link::{extract_oopz_invite_codes, is_single_oopz_invite_text};
 
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

@@ -4,7 +4,7 @@ use serde_json::Value;
 use tauri::State;
 
 use super::{
-    AppState, lock, resolve_platform, resolve_platform_for_channel, resolve_platform_for_guild,
+    AppState, lock, resolve_platform_for_channel, resolve_platform_for_guild,
     resolve_platform_for_message,
 };
 use crate::error::{AppError, AppResult};
@@ -65,7 +65,7 @@ pub async fn locate_message(
     platform: Option<Platform>,
     state: State<'_, Mutex<AppState>>,
 ) -> AppResult<Option<MessageLocation>> {
-    resolve_platform(&state, platform)?
+    resolve_platform_for_message(&state, &msg_id, &MessageContext::default(), platform)?
         .backend()
         .locate_message(&state, &msg_id)
         .await

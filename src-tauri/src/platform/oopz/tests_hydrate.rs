@@ -93,14 +93,14 @@ fn mock_resp(path: &str) -> String {
             "code": "200",
             "data": {
                 "stickers": [{
-                    "messageId": "m-sticker",
+                    "messageId": "1001",
                     "fileKey": "/im/s.webp",
                     "url": "https://stickercdn.oopz.cn/im/s.webp",
                     "animated": false
                 }],
                 "images": [
                     {
-                        "messageId": "m-mixed",
+                        "messageId": "1003",
                         "rawImage": {
                             "fileKey": "/im/k1.webp",
                             "url": "https://imimagecdn.oopz.cn/im/k1.webp",
@@ -108,7 +108,7 @@ fn mock_resp(path: &str) -> String {
                         }
                     },
                     {
-                        "messageId": "m-mixed",
+                        "messageId": "1003",
                         "rawImage": {
                             "fileKey": "/im/k2.webp",
                             "url": "https://imimagecdn.oopz.cn/im/k2.webp",
@@ -128,7 +128,7 @@ fn sample_hydrate_payload() -> Value {
     json!({
         "messages": [
             {
-                "messageId": "m-sticker",
+                "messageId": "1001",
                 "area": "a1",
                 "channel": "c1",
                 "person": "u-author",
@@ -138,7 +138,7 @@ fn sample_hydrate_payload() -> Value {
                 "attachments": []
             },
             {
-                "messageId": "m-official",
+                "messageId": "1002",
                 "area": "a1",
                 "channel": "c1",
                 "person": "u-author",
@@ -147,14 +147,14 @@ fn sample_hydrate_payload() -> Value {
                 "content": "![STICKER]('024')"
             },
             {
-                "messageId": "m-mixed",
+                "messageId": "1003",
                 "area": "a1",
                 "channel": "c1",
                 "person": "u-author",
                 "timestamp": "1794813653660003",
                 "type": "TEXT",
                 "content": "(met)u-mention(met) ![IMAGEw10h10](/im/k1.webp)\n![IMAGEw10h10](/im/k2.webp)",
-                "referenceMessageId": "m-ref",
+                "referenceMessageId": "1000",
                 "attachments": [{
                     "fileKey": "/im/k1.webp",
                     "url": "https://imimagecdn.oopz.cn/im/k1.webp",
@@ -163,7 +163,7 @@ fn sample_hydrate_payload() -> Value {
             }
         ],
         "referenceMessages": [{
-            "messageId": "m-ref",
+            "messageId": "1000",
             "area": "a1",
             "channel": "c1",
             "person": "u-ref",
@@ -237,12 +237,12 @@ async fn hydrates_stickers_official_stickers_mixed_images_and_mentions() {
     assert!(
         detail_arr
             .iter()
-            .any(|x| x["messageId"] == "m-sticker" && x["type"] == "STICKER")
+            .any(|x| x["messageId"] == "1001" && x["type"] == "STICKER")
     );
     assert!(
         detail_arr
             .iter()
-            .any(|x| x["messageId"] == "m-mixed" && x["type"] == "IMAGE")
+            .any(|x| x["messageId"] == "1003" && x["type"] == "IMAGE")
     );
     assert!(recorded.iter().any(|(p, _)| p.contains("officialSticker")));
 }
@@ -264,7 +264,7 @@ async fn hydrates_empty_url_attachments_and_audio_details() {
                     "code": "200",
                     "data": {
                         "audios": [{
-                            "messageId": "m-audio",
+                            "messageId": "2001",
                             "rawAudio": {
                                 "url": "https://imaudiocdn.oopz.cn/a.mp3",
                                 "duration": 9,
@@ -272,7 +272,7 @@ async fn hydrates_empty_url_attachments_and_audio_details() {
                             }
                         }],
                         "videos": [{
-                            "messageId": "m-vid-empty-url",
+                            "messageId": "2002",
                             "rawVideo": {
                                 "url": "https://imvideocdn.oopz.cn/clip.mp4",
                                 "duration": 15,
@@ -313,7 +313,7 @@ async fn hydrates_empty_url_attachments_and_audio_details() {
     let data = json!({
         "messages": [
             {
-                "messageId": "m-audio",
+                "messageId": "2001",
                 "area": "a1",
                 "channel": "c1",
                 "person": "u1",
@@ -323,7 +323,7 @@ async fn hydrates_empty_url_attachments_and_audio_details() {
                 "attachments": []
             },
             {
-                "messageId": "m-vid-empty-url",
+                "messageId": "2002",
                 "area": "a1",
                 "channel": "c1",
                 "person": "u1",
@@ -352,4 +352,101 @@ async fn hydrates_empty_url_attachments_and_audio_details() {
         items[1]["attachments"]["url"],
         "https://imvideocdn.oopz.cn/clip.mp4"
     );
+}
+
+#[tokio::test]
+async fn hydrates_over_100_media_messages_by_batching_message_details() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let detail_sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let sink = detail_sizes.clone();
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (path, body) = read_req(&mut sock).await;
+            let resp_json = if path.contains("gimMessageDetails") {
+                let arr: Value = serde_json::from_str(&body).unwrap();
+                let items = arr.as_array().unwrap();
+                sink.lock().unwrap().push(items.len());
+                if items.len() > 100 {
+                    json!({
+                        "status": false,
+                        "code": "ERR.000.00005",
+                        "message": "查询数量超过限制"
+                    })
+                    .to_string()
+                } else {
+                    let images: Vec<Value> = items
+                        .iter()
+                        .map(|it| {
+                            let mid = it["messageId"].as_str().unwrap();
+                            json!({
+                                "messageId": mid,
+                                "rawImage": {
+                                    "url": format!("https://imimagecdn.oopz.cn/{mid}.webp"),
+                                    "attachmentType": "IMAGE"
+                                }
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "status": true,
+                        "code": "200",
+                        "data": { "images": images }
+                    })
+                    .to_string()
+                }
+            } else {
+                r#"{"status":true,"code":"200","data":[]}"#.to_owned()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_json.len(),
+                resp_json
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let api = OopzApi::with_base_url_for_test(
+        format!("http://{addr}"),
+        "dev-abc".into(),
+        Some(("me-uid".into(), "sig-1".into())),
+    )
+    .unwrap();
+    let cache = OopzCache::default();
+    cache.remember_person(crate::oopz::cache::CachedPerson {
+        uid: "u1".into(),
+        pid: "1".into(),
+        common_id: "1".into(),
+        name: "甲".into(),
+        avatar: String::new(),
+        bot: false,
+        system: false,
+    });
+    let messages: Vec<Value> = (0..105)
+        .map(|i| {
+            json!({
+                "messageId": format!("{}", 3000 + i),
+                "area": "a1",
+                "channel": "c1",
+                "person": "u1",
+                "timestamp": format!("{}", 1_794_813_653_660_000_i64 + i),
+                "type": "IMAGE",
+                "content": "",
+                "attachments": []
+            })
+        })
+        .collect();
+    let data = json!({ "messages": messages });
+    let items = hydrate_message_rows(&api, &cache, "a1", "c1", false, "me-uid", &data).await;
+    server.await.unwrap();
+
+    assert_eq!(items.len(), 105);
+    assert_eq!(items[0]["content"], "https://imimagecdn.oopz.cn/3000.webp");
+    assert_eq!(
+        items[104]["content"],
+        "https://imimagecdn.oopz.cn/3104.webp"
+    );
+    assert_eq!(*detail_sizes.lock().unwrap(), vec![100, 5]);
 }

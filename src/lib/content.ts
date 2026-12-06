@@ -1,9 +1,17 @@
 import { safeUrl, type Names } from "./kmarkdown";
-import { safeHexColor, safeHttpsUrl, safeImageUrl } from "./card";
+import {
+  normalizeOopzChannelKind,
+  parseKookInviteData,
+  safeHexColor,
+  safeHttpsUrl,
+  safeImageUrl,
+  type InviteChannelKind,
+  type KookInviteData,
+} from "./card";
 export {
-  cardPlainText, formatCountdown, parseCards, safeHexColor, safeHttpsUrl, safeImageUrl,
+  cardPlainText, formatCountdown, normalizeOopzChannelKind, parseCards, parseKookInviteData, safeHexColor, safeHttpsUrl, safeImageUrl,
   type ButtonTheme, type Card, type CardAccessory, type CardButton, type CardContextItem,
-  type CardImage, type CardPart, type CardSize, type CardText, type CardTheme,
+  type CardImage, type CardPart, type CardSize, type CardText, type CardTheme, type InviteChannelKind, type KookInviteData,
 } from "./card";
 
 export const Kind = { TEXT: 1, IMAGE: 2, VIDEO: 3, FILE: 4, AUDIO: 8, KMARKDOWN: 9, CARD: 10, ITEM: 12 } as const;
@@ -53,15 +61,23 @@ export type ItemSegment =
 export type Embed =
   | { t: "link"; url: string; title: string; description: string; siteName: string; image: string | null; color: string | null }
   | { t: "bili-video"; url: string; title: string; pic: string | null; duration: number }
-  | { t: "kook-invite"; url: string | null; code: string; name: string; channelName?: string; icon: string | null; onlineCount?: number; memberCount?: number; inviter: string; expired: boolean }
-  | { t: "oopz-invite"; url: string | null; code: string; name: string; avatar: string | null; onlineCount?: number; memberCount?: number; expired: boolean };
+  | ({ t: "kook-invite" } & KookInviteData)
+  | {
+      t: "oopz-invite";
+      url: string | null;
+      code: string;
+      name: string;
+      areaId?: string;
+      channelId?: string;
+      channelName?: string;
+      channelType?: InviteChannelKind;
+      avatar: string | null;
+      onlineCount?: number;
+      memberCount?: number;
+      expired: boolean;
+    };
 
 const posNum = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : undefined);
-const nonNegInt = (v: unknown) => {
-  if (v === undefined || v === null || v === "") return undefined;
-  const n = Number(v);
-  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : undefined;
-};
 
 export function toAttachment(a: unknown): Attachment | undefined {
   const o = Array.isArray(a) ? a[0] : a;
@@ -256,39 +272,26 @@ export function itemPlainText(
     .slice(0, 200) || "[道具消息]";
 }
 
-const INVITE_CODE = /^[A-Za-z0-9_-]{1,32}$/;
+const INVITE_CODE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function parseKookInviteModule(m: Record<string, unknown>): Embed | null {
-  const code = typeof m.code === "string" ? m.code : "";
-  const d = m.data && typeof m.data === "object" ? (m.data as Record<string, unknown>) : {};
-  const name = typeof d.name === "string" ? d.name : "";
-  const channelName = typeof d.channel_name === "string" && d.channel_name ? d.channel_name : undefined;
-  if (!name && !code && !channelName) return null;
-  const user = d.user && typeof d.user === "object" ? (d.user as Record<string, unknown>) : {};
-  const expireTime = Number(m.expireTime) || 0;
-  let onlineCount = nonNegInt(d.online_count);
-  let memberCount = nonNegInt(d.members_count);
-  if (d.type === "voice" && (onlineCount ?? 0) === 0 && (memberCount ?? 0) === 0) {
-    onlineCount = undefined;
-    memberCount = undefined;
-  }
-  return {
-    t: "kook-invite",
-    code,
-    url: INVITE_CODE.test(code) ? `https://kook.top/${code}` : null,
-    name,
-    ...(channelName ? { channelName } : {}),
-    icon: safeImageUrl(d.icon),
-    ...(onlineCount !== undefined ? { onlineCount } : {}),
-    ...(memberCount !== undefined ? { memberCount } : {}),
-    inviter: typeof user.username === "string" ? user.username : "",
-    expired: expireTime > 0 && expireTime < Date.now(),
-  };
+  const data = parseKookInviteData(m);
+  return data ? { t: "kook-invite", ...data } : null;
 }
 
 export function parseEmbeds(raw: unknown): Embed[] | undefined {
   if (!Array.isArray(raw) || !raw.length) return undefined;
   const out: Embed[] = [];
+  const seenInvite = new Set<string>();
+  const pushInvite = (inv: Embed | null) => {
+    if (!inv) return;
+    if ((inv.t === "kook-invite" || inv.t === "oopz-invite") && inv.code) {
+      const key = `${inv.t}:${inv.code}`;
+      if (seenInvite.has(key)) return;
+      seenInvite.add(key);
+    }
+    if (out.length < 6) out.push(inv);
+  };
   for (const el of raw) {
     if (!el || typeof el !== "object") continue;
     const e = el as Record<string, unknown>;
@@ -322,23 +325,43 @@ export function parseEmbeds(raw: unknown): Embed[] | undefined {
     } else if (e.type === "card" && Array.isArray(e.modules)) {
       for (const m of e.modules) {
         if (m && typeof m === "object" && (m as Record<string, unknown>).type === "invite") {
-          const inv = parseKookInviteModule(m as Record<string, unknown>);
-          if (inv) out.push(inv);
+          pushInvite(parseKookInviteModule(m as Record<string, unknown>));
         }
       }
     } else if (e.type === "invite") {
-      const inv = parseKookInviteModule(e);
-      if (inv) out.push(inv);
+      pushInvite(parseKookInviteModule(e));
     } else if (e.type === "oopz-invite") {
       const code = typeof e.code === "string" ? e.code : "";
-      const url = typeof e.url === "string" ? safeUrl(e.url) : INVITE_CODE.test(code) ? `https://oopz.cn/i/${code}` : null;
+      const itemType = typeof e.itemType === "string" ? e.itemType : undefined;
+      const isTalkRoom = itemType?.toUpperCase() === "TALKROOM";
+      const url =
+        typeof e.url === "string"
+          ? safeUrl(e.url)
+          : INVITE_CODE.test(code)
+            ? `https://oopz.cn/${isTalkRoom ? "t" : "i"}/${code}`
+            : null;
       const name = typeof e.name === "string" ? e.name : "";
+      const areaId = typeof e.areaId === "string" && e.areaId ? e.areaId : undefined;
+      const channelId =
+        !isTalkRoom && typeof e.channelId === "string" && e.channelId ? e.channelId : undefined;
+      const channelName =
+        !isTalkRoom && typeof e.channelName === "string" && e.channelName ? e.channelName : undefined;
+      const channelType = isTalkRoom
+        ? undefined
+        : normalizeOopzChannelKind(
+            typeof e.channelType === "string" ? e.channelType : undefined,
+            itemType,
+          );
       if (name || code || url) {
-        out.push({
+        pushInvite({
           t: "oopz-invite",
           code,
           url,
           name,
+          ...(areaId ? { areaId } : {}),
+          ...(channelId ? { channelId } : {}),
+          ...(channelName ? { channelName } : {}),
+          ...(channelType ? { channelType } : {}),
           avatar: safeImageUrl(e.avatar),
           ...(typeof e.onlineCount === "number" ? { onlineCount: e.onlineCount } : {}),
           ...(typeof e.memberCount === "number" ? { memberCount: e.memberCount } : {}),

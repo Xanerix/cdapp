@@ -1,6 +1,6 @@
 import { createStore } from "solid-js/store";
 import { readAccount, writeAccount } from "../lib/accountState";
-import type { ItemMeta } from "../lib/content";
+import type { Embed, ItemMeta } from "../lib/content";
 import type { Platform } from "../lib/api";
 import { closeViewer, pauseActiveAudio } from "./mediaViewer";
 
@@ -11,7 +11,7 @@ export type Target =
 
 export type Reply = {
   id: string; authorId?: string; author: string; type?: number; content?: string; text: string;
-  sticker?: boolean; item?: ItemMeta; platform?: Platform;
+  sticker?: boolean; item?: ItemMeta; embeds?: Embed[]; platform?: Platform;
 };
 
 export type Staged = { id: string; channelId: string; name: string; size: number; image: boolean };

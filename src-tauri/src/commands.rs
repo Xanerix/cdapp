@@ -15,6 +15,7 @@ mod gateway;
 mod guild;
 #[cfg(desktop)]
 mod hotkey;
+mod invite;
 mod kook_channel;
 mod message;
 mod moderation;
@@ -36,6 +37,7 @@ pub use gateway::*;
 pub use guild::*;
 #[cfg(desktop)]
 pub use hotkey::*;
+pub use invite::*;
 pub use kook_channel::*;
 pub use message::*;
 pub use moderation::*;

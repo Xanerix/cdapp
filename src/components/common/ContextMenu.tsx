@@ -2,6 +2,48 @@ import { createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-
 import { Portal } from "solid-js/web";
 import { closeUserCard, onUserCardOpen } from "../../stores/userCard";
 
+export function resolveMenuRestoreEl(e: MouseEvent): HTMLElement | null {
+  if (e.currentTarget instanceof HTMLElement) return e.currentTarget;
+  if (e.target instanceof Element) {
+    const hit = e.target.closest<HTMLElement>(
+      '[tabindex="0"], button, .guild-item, .channel, .sidebar-top',
+    );
+    if (hit) return hit;
+  }
+  return document.activeElement instanceof HTMLElement ? document.activeElement : null;
+}
+
+function focusSingleElement(el: HTMLElement): boolean {
+  const visible = typeof el.checkVisibility === "function" ? el.checkVisibility() : true;
+  if (!visible && el.classList.contains("channel-invite-btn")) {
+    el.style.display = "flex";
+    el.focus();
+    el.style.display = "";
+  } else {
+    el.focus();
+  }
+  return document.activeElement === el;
+}
+
+export function focusRestoreTarget(
+  target: HTMLElement | null | undefined,
+  fallback?: HTMLElement | null,
+) {
+  const tryFocus = (el: HTMLElement | null | undefined): boolean => {
+    if (!el?.isConnected) return false;
+    if (focusSingleElement(el)) return true;
+    const inner = el.querySelector<HTMLElement>(
+      '[tabindex="0"], button:not(:disabled), [href]',
+    );
+    if (inner && focusSingleElement(inner)) return true;
+    const ancestor = el.closest<HTMLElement>('[tabindex="0"], button, [href]');
+    if (ancestor && ancestor !== el && focusSingleElement(ancestor)) return true;
+    return false;
+  };
+  if (tryFocus(target)) return;
+  if (fallback && fallback !== target) tryFocus(fallback);
+}
+
 export default function ContextMenu(p: {
   x: number;
   y: number;
@@ -9,6 +51,7 @@ export default function ContextMenu(p: {
   class?: string;
   menuKind?: string;
   repositionKey?: string;
+  restoreEl?: HTMLElement | null;
   onClose: () => void;
   children: JSX.Element;
 }) {
@@ -20,15 +63,11 @@ export default function ContextMenu(p: {
     Array.from(root.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'));
 
   const place = (x: number, y: number) => {
-    if (!root) return;
+    if (!root || !root.isConnected) return;
     setPos({
       x: Math.max(8, Math.min(x, innerWidth - root.offsetWidth - 8)),
       y: Math.max(8, Math.min(y, innerHeight - root.offsetHeight - 8)),
     });
-  };
-
-  const restoreFocus = () => {
-    if (back?.isConnected) back.focus();
   };
 
   onMount(() => {
@@ -44,17 +83,20 @@ export default function ContextMenu(p: {
     queueMicrotask(() => place(x, y));
   });
 
+  const handleClose = () => p.onClose();
+
   const onDown = (e: PointerEvent) => {
     const t = e.target as Element;
-    if (!root.contains(t)) p.onClose();
+    if (!root.contains(t)) handleClose();
   };
 
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      p.onClose();
-      restoreFocus();
+      const restoreEl = p.restoreEl;
+      handleClose();
+      focusRestoreTarget(restoreEl, back);
       return;
     }
     const list = items();
@@ -77,12 +119,12 @@ export default function ContextMenu(p: {
 
   document.addEventListener("pointerdown", onDown, true);
   document.addEventListener("keydown", onKey, true);
-  window.addEventListener("blur", p.onClose);
-  const offCard = onUserCardOpen(p.onClose);
+  window.addEventListener("blur", handleClose);
+  const offCard = onUserCardOpen(handleClose);
   onCleanup(() => {
     document.removeEventListener("pointerdown", onDown, true);
     document.removeEventListener("keydown", onKey, true);
-    window.removeEventListener("blur", p.onClose);
+    window.removeEventListener("blur", handleClose);
     offCard();
   });
 

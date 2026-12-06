@@ -17,6 +17,10 @@ mod dm;
 mod guild;
 #[cfg(test)]
 mod guild_tests;
+mod invite;
+mod invite_manage;
+#[cfg(test)]
+mod invite_tests;
 mod message;
 #[cfg(test)]
 mod tests;
@@ -29,6 +33,13 @@ pub use self::channel_roles::{
 };
 pub use self::dm::DM_PAGE;
 pub(crate) use self::guild::{clear_guild_view_pool, invalidate_guild_view};
+pub use self::invite::{
+    KookInviteAccepted, KookInviteCreateReq, KookInviteCreated, KookInviteDefaults,
+    KookInviteGuildItem, KookInvitePreview, KookInviteSendReq,
+};
+pub use self::invite_manage::{
+    KookInviteItem, KookInviteListPage, KookInviteUserDto, KookInviteeItem, KookInviteesPage,
+};
 pub use self::message::{HISTORY_PAGE, UPLOAD_LIMIT, check_upload, msg_type};
 
 static SHARED_HTTP: OnceLock<reqwest::Client> = OnceLock::new();

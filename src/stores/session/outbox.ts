@@ -2,6 +2,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api, errorKind, errorText, MsgType, UPLOAD_LIMIT, type Platform, type UploadProgress } from "../../lib/api";
 import type { Message, Outgoing, OutgoingFile } from "../types";
 import { Kind } from "../../lib/content";
+import { wrapKookBareUrls } from "../../lib/inviteLink";
+import { hydrateChannelInviteEmbeds, hydrateMessageInviteEmbeds } from "../inviteCache";
 import { ui, setUi, targetKey, type Reply, type Staged, type Target } from "../ui";
 import { canSend, isUnjoinedKookVoice, msgKey, SEND_BLOCK_TEXT } from "./access";
 import { plainContent, stamp, toMessage } from "./convert";
@@ -113,19 +115,23 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
     let id: string, createAt: number;
     let rawTimestamp: string | undefined;
     const p = scopedPlatform(platform);
+    const wireContent =
+      !o.file && platform === "kook" && kind === MsgType.KMARKDOWN
+        ? wrapKookBareUrls(content)
+        : content;
     if (isDmKey(o.channelId)) {
       const peer = dmOf(o.channelId.slice(3))?.target;
       if (!peer?.id || peer.system) {
         patchOutgoing(o.channelId, o.localId, { status: "failed", error: "私信会话不可用" });
         return;
       }
-      const r = await api.sendDirect(peer.id, kind, content, o.reply?.id, p ? { chatCode, platform: p } : undefined);
+      const r = await api.sendDirect(peer.id, kind, wireContent, o.reply?.id, p ? { chatCode, platform: p } : undefined);
       if (gen !== platformGen(platform)) return;
       id = r.id;
       createAt = r.createAt || Date.now();
       rawTimestamp = r.rawTimestamp || undefined;
     } else {
-      const r = await api.sendMessage(o.channelId, kind, content, o.reply?.id, p ? { guildId, platform: p } : undefined);
+      const r = await api.sendMessage(o.channelId, kind, wireContent, o.reply?.id, p ? { guildId, platform: p } : undefined);
       if (gen !== platformGen(platform)) return;
       id = String(r.msg_id ?? r.id ?? `local-${o.localId}`);
       createAt = Number(r.msg_timestamp ?? Date.now());
@@ -133,7 +139,7 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
     }
     const sent: Message = {
       id, author: me.id, createAt, ...stamp(createAt),
-      type: kind === MsgType.FILE ? Kind.CARD : kind, content: kind === MsgType.FILE ? fileCard(o.file!) : content, quote: o.reply
+      type: kind === MsgType.FILE ? Kind.CARD : kind, content: kind === MsgType.FILE ? fileCard(o.file!) : wireContent, quote: o.reply
         ? {
             id: o.reply.id,
             authorId: o.reply.authorId,
@@ -143,6 +149,7 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
             text: o.reply.text,
             ...(o.reply.sticker ? { sticker: true } : {}),
             ...(o.reply.item ? { item: o.reply.item } : {}),
+            ...(o.reply.embeds ? { embeds: o.reply.embeds } : {}),
             ...(o.reply.platform ? { platform: o.reply.platform } : {}),
           }
         : undefined,
@@ -153,8 +160,9 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
     sent.name = mine?.name ?? me.name;
     sent.avatar = mine?.avatar ?? me.avatar;
     append(o.channelId, sent);
+    void hydrateMessageInviteEmbeds(o.channelId, sent, platform);
     if (isDmKey(o.channelId)) noteDmMessage(o.channelId.slice(3), sent);
-    else setPreview(o.channelId, `${sent.name}：${plainContent(sent.type, sent.content, sent.attachment, sent.item, { sticker: sent.sticker, oopz: platform === "oopz" })}`);
+    else if (platform === "kook") setPreview(o.channelId, `${sent.name}：${plainContent(sent.type, sent.content, sent.attachment, sent.item, { sticker: sent.sticker, oopz: false, embeds: sent.embeds })}`);
     patchOutgoing(o.channelId, o.localId, null);
     fileBodies.delete(o.localId);
   } catch (e) {
@@ -280,6 +288,7 @@ export async function verify(channelId: string, localId: string) {
         if (gen === platformGen(platform) && lg === genOf(channelId) && session.messages[channelId]) {
           const fetched = settleFetched(channelId, page.items.map(toMessage), log);
           setSession("messages", channelId, (l) => freshen(l, fetched));
+          hydrateChannelInviteEmbeds(channelId, session.messages[channelId] ?? [], platform);
         }
       } finally {
         untrackFetch(channelId, log);

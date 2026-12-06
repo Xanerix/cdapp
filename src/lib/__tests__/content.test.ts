@@ -319,3 +319,162 @@ test("formatAudioClock 与 formatAudioTimes 保持起播零秒与末尾时长对
   expect(formatAudioTimes(0, 0)).toEqual({ current: "0:00", total: "--:--" });
   expect(formatAudioTimes(3665.2, 3665.2)).toEqual({ current: "1:01:05", total: "1:01:05" });
 });
+
+test("KOOK type=10 邀请卡片模块与 OOPZ 频道邀请卡片正确解析且不再退化为不支持提示", () => {
+  const inviteCardRaw = JSON.stringify([
+    {
+      theme: "none",
+      color: "",
+      size: "lg",
+      type: "card",
+      modules: [
+        {
+          type: "invite",
+          code: "6iH7o0",
+          expireTime: Date.now() + 60_000,
+          inviteThemeId: 0,
+          data: {
+            type: "text",
+            guild_id: "3671191068723083",
+            name: "dm",
+            channel_id: "9180019544208168",
+            channel_type: 1,
+            channel_name: "文字频道",
+            members_count: "3",
+            online_count: "2",
+            icon: "https://img.kookapp.cn/assets/logo.png",
+            user: { username: "测试人" },
+          },
+        },
+      ],
+    },
+  ]);
+  const parsed = parseCards(inviteCardRaw)!;
+  expect(parsed.length).toBe(1);
+  expect(parsed[0].other).toBe(false);
+  expect(parsed[0].parts).toEqual([
+    {
+      t: "invite",
+      code: "6iH7o0",
+      url: "https://kook.top/6iH7o0",
+      name: "dm",
+      channelName: "文字频道",
+      channelType: "text",
+      icon: "https://img.kookapp.cn/assets/logo.png",
+      onlineCount: 2,
+      memberCount: 3,
+      inviter: "测试人",
+      expired: false,
+    },
+  ]);
+  expect(cardPlainText(inviteCardRaw, names)).toBe("[服务器邀请] dm #文字频道");
+
+  const staleSnapshotCardRaw = JSON.stringify([
+    {
+      theme: "none",
+      size: "lg",
+      type: "card",
+      modules: [
+        {
+          type: "invite",
+          code: "PERM01",
+          expireTime: 1000,
+          data: {
+            type: "voice",
+            name: "开黑服",
+            channel_type: 2,
+            channel_name: "一号房",
+          },
+        },
+      ],
+    },
+  ]);
+  const staleParsed = parseCards(staleSnapshotCardRaw)!;
+  expect(staleParsed[0].parts[0]).toMatchObject({
+    t: "invite",
+    code: "PERM01",
+    channelType: "voice",
+    expired: false,
+  });
+  expect(cardPlainText(staleSnapshotCardRaw, names)).toBe("[服务器邀请] 开黑服 一号房");
+
+  const articleCardRaw = JSON.stringify([
+    {
+      theme: "none",
+      size: "lg",
+      type: "card",
+      modules: [
+        {
+          type: "invite",
+          code: "ART009",
+          expireTime: 500,
+          data: {
+            type: "article",
+            name: "社区服",
+            channel_type: 4,
+            channel_name: "攻略区",
+          },
+        },
+      ],
+    },
+  ]);
+  expect(parseCards(articleCardRaw)![0].parts[0]).toMatchObject({
+    t: "invite",
+    code: "ART009",
+    channelType: "article",
+    expired: false,
+  });
+  expect(cardPlainText(articleCardRaw, names)).toBe("[服务器邀请] 社区服 攻略区");
+
+  const oopzChEmbeds = parseEmbeds([
+    {
+      type: "oopz-invite",
+      name: "来瓦杯",
+      code: "QU4dGZ",
+      status: "INVITE_NORMAL",
+      avatar: "https://areacdn.oopz.cn/a.webp",
+      areaId: "area-1",
+      channelId: "ch-1",
+      channelName: "综合文字",
+      channelType: "TEXT",
+    },
+    {
+      type: "oopz-invite",
+      name: "攻略站",
+      code: "ART123",
+      status: "INVITE_NORMAL",
+      channelName: "版规",
+      channelType: "ARTICLE",
+    },
+    {
+      type: "oopz-invite",
+      name: "语音域",
+      code: "VOC123",
+      status: "INVITE_EXPIRE",
+      channelName: "开黑",
+      channelType: "VOICE",
+    },
+  ])!;
+  expect(oopzChEmbeds[0]).toMatchObject({
+    t: "oopz-invite",
+    name: "来瓦杯",
+    code: "QU4dGZ",
+    areaId: "area-1",
+    channelId: "ch-1",
+    channelName: "综合文字",
+    channelType: "text",
+    expired: false,
+  });
+  expect(oopzChEmbeds[1]).toMatchObject({
+    t: "oopz-invite",
+    code: "ART123",
+    channelType: "article",
+    expired: false,
+  });
+  expect(oopzChEmbeds[2]).toMatchObject({
+    t: "oopz-invite",
+    code: "VOC123",
+    channelType: "voice",
+    expired: true,
+  });
+});

@@ -213,7 +213,7 @@ export function activate(id: string): Promise<boolean> {
   if (!sessionUp("kook") || activated.has(id)) return Promise.resolve(true);
   activated.add(id);
   const gen = st.account;
-  return api.activateGuild(id).then(
+  return api.activateGuild(id, scopedPlatform("kook")).then(
     () => true,
     (e) => {
       activated.delete(id);

@@ -1,6 +1,7 @@
 use reqwest::Method;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
+use super::invite_link::extract_oopz_code_list;
 use super::message::build_edit_payload;
 use super::{OopzApi, now_micros_str};
 use crate::error::AppResult;
@@ -32,24 +33,29 @@ impl OopzApi {
             .append_pair("c", session_id)
             .finish();
         let ts = now_micros_str();
-        let body = serde_json::to_string(&json!({
-            "message": {
-                "area": "",
-                "channel": session_id,
-                "target": target_uid,
-                "clientMessageId": ts,
-                "timestamp": ts,
-                "isMentionAll": false,
-                "mentionList": [],
-                "styleTags": [],
-                "referenceMessageId": reference_msg_id.filter(|s| !s.is_empty()),
-                "animated": false,
-                "displayName": "",
-                "duration": 0,
-                "content": content,
-                "attachments": attachments
-            }
-        }))?;
+        let msg = json!({
+            "area": "",
+            "channel": session_id,
+            "target": target_uid,
+            "clientMessageId": ts,
+            "timestamp": ts,
+            "isMentionAll": false,
+            "mentionList": [],
+            "styleTags": [],
+            "referenceMessageId": reference_msg_id.filter(|s| !s.is_empty()),
+            "animated": false,
+            "displayName": "",
+            "duration": 0,
+            "content": content,
+            "attachments": attachments
+        });
+        let code_list = extract_oopz_code_list(content);
+        let mut outer = Map::new();
+        outer.insert("message".into(), msg);
+        if !code_list.is_empty() {
+            outer.insert("codeList".into(), Value::Array(code_list));
+        }
+        let body = serde_json::to_string(&Value::Object(outer))?;
         let target = format!("/im/session/v2/sendImMessage?{query}");
         self.send_json(Method::POST, &target, Some(&body)).await
     }

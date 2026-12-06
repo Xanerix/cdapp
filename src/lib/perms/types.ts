@@ -48,6 +48,8 @@ export type OopzChannelAccess = {
 export type RestrictedBadge = "none" | "private" | "password" | "readonly";
 
 export type GuildCaps = {
+  canCreateInvite: boolean;
+  manageInvites: boolean;
   manageCategories: boolean;
   manageChannels: boolean;
   manageRoles: boolean;
@@ -61,6 +63,7 @@ export type GuildCaps = {
 
 export type ChannelCaps = {
   canView: boolean;
+  canCreateInvite: boolean;
   canSend: boolean;
   canUpload: boolean;
   canReact: boolean;

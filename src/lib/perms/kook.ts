@@ -17,6 +17,9 @@ export const bitOf = (n: number) => 2 ** n;
 
 export const Perm = {
   ADMIN: bitOf(0),
+  MANAGE_GUILD: bitOf(1),
+  CREATE_INVITE: bitOf(3),
+  MANAGE_INVITES: bitOf(4),
   MANAGE_CHANNELS: bitOf(5),
   KICK: bitOf(6),
   BAN: bitOf(7),
@@ -285,6 +288,8 @@ export function kookGuildCaps(a: GuildAccess): GuildCaps {
   const p = basePerms(a);
   const ok = (bit: number) => has(p, bit);
   return {
+    canCreateInvite: ok(Perm.CREATE_INVITE),
+    manageInvites: ok(Perm.MANAGE_INVITES),
     manageCategories: ok(Perm.MANAGE_CHANNELS),
     manageChannels: ok(Perm.MANAGE_CHANNELS),
     manageRoles: ok(Perm.MANAGE_ROLES),
@@ -326,6 +331,7 @@ export function kookChannelCaps(a: GuildAccess, meId: string, node: ChannelPermN
     : "none";
   return {
     canView,
+    canCreateInvite: (node.type !== "unknown" || Boolean(node.article)) && canView && ok(Perm.CREATE_INVITE),
     canSend,
     canUpload: canSend && ok(Perm.UPLOAD),
     canReact: canView && ok(Perm.REACT),
@@ -349,6 +355,7 @@ export function kookCategoryCaps(a: GuildAccess, meId: string, grp: CategoryPerm
   if (grp.loose) {
     return {
       canView: true,
+      canCreateInvite: false,
       canSend: false,
       canUpload: false,
       canReact: false,
@@ -374,6 +381,7 @@ export function kookCategoryCaps(a: GuildAccess, meId: string, grp: CategoryPerm
     Boolean(grp.isPrivate) || (grp.overwrites ?? []).some((o) => o.roleId === 0 && has(o.deny, Perm.VIEW));
   return {
     canView: ok(Perm.VIEW),
+    canCreateInvite: false,
     canSend: false,
     canUpload: false,
     canReact: false,

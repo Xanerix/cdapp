@@ -99,9 +99,9 @@ export function leaveHidden(guildId?: string) {
   }
 }
 
-export function guildCapsOf(guildId: string): GuildCaps | null {
+export function guildCapsOf(guildId: string, explicitPlatform?: Platform): GuildCaps | null {
   const a = session.access[guildId];
-  const platform = guildPlatform(guildId);
+  const platform = explicitPlatform ?? guildPlatform(guildId);
   if (a?.status !== "ready" || !a.data || !platformMeId(platform)) return null;
   return guildCaps(platform, a.data);
 }

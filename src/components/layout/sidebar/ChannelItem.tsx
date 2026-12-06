@@ -1,12 +1,15 @@
 import { For, Show, createMemo } from "solid-js";
 import CircleHelp from "lucide-solid/icons/circle-question-mark";
 import MessageSquare from "lucide-solid/icons/message-square";
+import UserPlus from "lucide-solid/icons/user-plus";
 import type { Channel, Platform } from "../../../stores/types";
-import { channelCapsIn, enterVoice, selectChannel, session } from "../../../stores/session";
+import { channelCapsIn, enterVoice, guildById, selectChannel, session } from "../../../stores/session";
+import { openInviteModal } from "../../../stores/invite";
 import { voice, voiceActive } from "../../../stores/voice";
 import { DM_VIEW, ui } from "../../../stores/ui";
 import { anchorOf, openUserCard } from "../../../stores/userCard";
 import { channelIcon } from "../../../lib/channelIcon";
+import { canChannelHoverInvite } from "../../../lib/channelMenuGates";
 import { channelBucket, isSortableChannel } from "../../../lib/channelSort";
 import Avatar from "../../common/Avatar";
 import { ArticleIcon, HomeIcon, KookHash, LockIcon, VoiceIcon } from "../../common/icons";
@@ -58,6 +61,8 @@ export default function ChannelItem(p: {
       (p.platform === "oopz" ? canView() || inRoom() : canView() && inRoom()),
   );
   const canJoin = createMemo(() => p.c.type === "voice" && !noConnect() && !inRoom());
+  const unsupported = createMemo(() => p.c.type === "unknown" || noView() || noConnect());
+  const canInvite = createMemo(() => canChannelHoverInvite(p.c, noView(), caps()));
   const selfId = () => (p.platform === "oopz" ? session.oopz?.uid : session.me?.id);
   const sortable = () => isSortableChannel(p.c);
   const kindAttr = () => (p.c.article ? "article" : p.c.type);
@@ -67,9 +72,9 @@ export default function ChannelItem(p: {
       <div
         aria-label={[p.c.name, ...icon().parts].join(" ")}
         aria-disabled={noView() || noConnect() || undefined}
-        class={`channel ${p.c.type === "unknown" || noView() || noConnect() ? "unsupported" : ""} ${p.active ? "active" : ""} ${preview() ? "has-preview" : ""} ${p.dragging ? "dragging" : ""} ${p.dropZone ? `drop-${p.dropZone}` : ""}`}
+        class={`channel ${unsupported() ? "unsupported" : ""} ${p.active ? "active" : ""} ${preview() ? "has-preview" : ""} ${p.dragging ? "dragging" : ""} ${p.dropZone ? `drop-${p.dropZone}` : ""}`}
         role={canSelectText() || p.c.type === "voice" ? "button" : undefined}
-        tabIndex={canSelectText() || canJoin() ? 0 : undefined}
+        tabIndex={canSelectText() || canJoin() || inRoom() ? 0 : undefined}
         data-focus-tip={canJoin() ? "再次点击进入频道" : undefined}
         data-channel-id={p.c.id}
         data-channel-kind={kindAttr()}
@@ -82,27 +87,31 @@ export default function ChannelItem(p: {
           if (e.button === 2) e.preventDefault();
         }}
         onPointerDown={(e) => {
+          const onActionBtn = Boolean(
+            (e.target as Element).closest(".channel-chat-btn, .channel-invite-btn"),
+          );
           armed =
             e.button === 0 &&
-            !(e.target as Element).closest(".channel-chat-btn") &&
+            !onActionBtn &&
             canJoin() &&
             document.activeElement === e.currentTarget;
-          if (p.canSort) p.onDragStart?.(e);
+          if (!onActionBtn && p.canSort) p.onDragStart?.(e);
         }}
         onContextMenu={(e) => p.onContextMenu?.(e)}
         onKeyDown={(e) => {
-          if ((e.target as Element).closest(".channel-chat-btn")) return;
+          if ((e.target as Element).closest(".channel-chat-btn, .channel-invite-btn")) return;
           if (e.key !== "Enter" && e.key !== " ") return;
           e.preventDefault();
           if (canSelectText()) void selectChannel(p.c.id);
           else if (canJoin()) void enterVoice(p.c.id);
+          else if (inRoom() && canOpenVoiceChat()) void selectChannel(p.c.id);
         }}
         onClick={(e) => {
           if (p.wasRecentDrag?.()) {
             armed = false;
             return;
           }
-          if ((e.target as Element).closest(".channel-chat-btn")) return;
+          if ((e.target as Element).closest(".channel-chat-btn, .channel-invite-btn")) return;
           if (canSelectText()) void selectChannel(p.c.id);
           else if (armed && canJoin()) void enterVoice(p.c.id);
           armed = false;
@@ -137,6 +146,31 @@ export default function ChannelItem(p: {
               }}
             >
               <MessageSquare size={14} stroke-width={1.8} />
+            </button>
+          </Show>
+          <Show when={canInvite()}>
+            <button
+              type="button"
+              class="channel-invite-btn"
+              data-channel-invite={p.c.id}
+              data-tip="创建邀请"
+              aria-label="创建邀请"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                const g = guildById(p.guildId);
+                openInviteModal({
+                  platform: p.platform,
+                  guildId: p.guildId,
+                  guildName: g?.name ?? "",
+                  channelId: p.c.id,
+                  channelName: p.c.name,
+                  channelType: p.c.article ? "article" : p.c.type === "voice" ? "voice" : "text",
+                  isArticle: Boolean(p.c.article),
+                });
+              }}
+            >
+              <UserPlus size={14} stroke-width={1.8} />
             </button>
           </Show>
           <Show when={p.c.type === "voice"}>

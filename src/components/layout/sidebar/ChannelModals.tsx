@@ -2,7 +2,8 @@ import { Match, Switch } from "solid-js";
 import { api, type Platform } from "../../../lib/api";
 import type { KookChannelPermKind } from "../../../lib/perms";
 import type { Channel } from "../../../stores/types";
-import { reloadChannels } from "../../../stores/session";
+import { guildById, reloadChannels } from "../../../stores/session";
+import { openInviteManageModal, openInviteModal } from "../../../stores/invite";
 import ConfirmModal from "../../common/ConfirmModal";
 import type { KookMenuAction } from "../../channel/kook/KookChannelMenu";
 import KookChannelModal, { type KookModalMode } from "../../channel/kook/KookChannelModal";
@@ -43,8 +44,34 @@ function kookPermKindOf(ch: Channel): KookChannelPermKind {
   return "text";
 }
 
-export function modalForKookAction(action: KookMenuAction): SidebarModalState {
+export function modalForKookAction(action: KookMenuAction): SidebarModalState | null {
   switch (action.kind) {
+    case "invite_guild":
+      openInviteModal({
+        platform: "kook",
+        guildId: action.guildId,
+        guildName: action.name,
+      });
+      return null;
+    case "manage_invites":
+      openInviteManageModal({
+        guildId: action.guildId,
+        guildName: action.name,
+      });
+      return null;
+    case "invite_channel": {
+      const g = guildById(action.guildId);
+      openInviteModal({
+        platform: "kook",
+        guildId: action.guildId,
+        guildName: g?.name ?? "",
+        channelId: action.channel.id,
+        channelName: action.channel.name,
+        channelType: action.channel.article ? "article" : action.channel.type === "voice" ? "voice" : "text",
+        isArticle: Boolean(action.channel.article),
+      });
+      return null;
+    }
     case "create_channel":
       return {
         kind: "kook_channel",
@@ -116,8 +143,28 @@ export function modalForKookAction(action: KookMenuAction): SidebarModalState {
   }
 }
 
-export function modalForOopzAction(action: OopzMenuAction): SidebarModalState {
+export function modalForOopzAction(action: OopzMenuAction): SidebarModalState | null {
   switch (action.kind) {
+    case "invite_guild":
+      openInviteModal({
+        platform: "oopz",
+        guildId: action.guildId,
+        guildName: action.name,
+      });
+      return null;
+    case "invite_channel": {
+      const g = guildById(action.guildId);
+      openInviteModal({
+        platform: "oopz",
+        guildId: action.guildId,
+        guildName: g?.name ?? "",
+        channelId: action.channel.id,
+        channelName: action.channel.name,
+        channelType: action.channel.article ? "article" : action.channel.type === "voice" ? "voice" : "text",
+        isArticle: Boolean(action.channel.article),
+      });
+      return null;
+    }
     case "create_channel":
       return {
         kind: "oopz_channel_create",
@@ -178,22 +225,22 @@ export default function ChannelModals(p: {
 }) {
   return (
     <Switch>
-      <Match when={p.modal?.kind === "kook_channel" ? p.modal : undefined}>
-        {(m) => <KookChannelModal spec={m().spec} onClose={p.onClose} />}
+      <Match when={p.modal?.kind === "kook_channel" ? p.modal : undefined} keyed>
+        {(m) => <KookChannelModal spec={m.spec} onClose={p.onClose} />}
       </Match>
-      <Match when={p.modal?.kind === "kook_perm" ? p.modal : undefined}>
+      <Match when={p.modal?.kind === "kook_perm" ? p.modal : undefined} keyed>
         {(m) => (
           <KookChannelPermModal
-            guildId={m().guildId}
-            channelId={m().channelId}
-            channelName={m().channelName}
-            kind={m().permKind}
-            hasParent={m().hasParent}
+            guildId={m.guildId}
+            channelId={m.channelId}
+            channelName={m.channelName}
+            kind={m.permKind}
+            hasParent={m.hasParent}
             onClose={p.onClose}
           />
         )}
       </Match>
-      <Match when={p.modal?.kind === "kook_sync" ? p.modal : undefined}>
+      <Match when={p.modal?.kind === "kook_sync" ? p.modal : undefined} keyed>
         {(m) => (
           <ConfirmModal
             title="同步分组权限"
@@ -201,59 +248,59 @@ export default function ChannelModals(p: {
             confirmLabel="同步"
             kind="kook-sync-perms"
             onConfirm={async () => {
-              await api.kookChannelRoleSync(m().channelId, m().guildId);
-              await reloadChannels(m().guildId);
+              await api.kookChannelRoleSync(m.channelId, m.guildId);
+              await reloadChannels(m.guildId);
             }}
             onClose={p.onClose}
           />
         )}
       </Match>
-      <Match when={p.modal?.kind === "oopz_group" ? p.modal : undefined}>
-        {(m) => <OopzGroupModal spec={m().spec} onClose={p.onClose} />}
+      <Match when={p.modal?.kind === "oopz_group" ? p.modal : undefined} keyed>
+        {(m) => <OopzGroupModal spec={m.spec} onClose={p.onClose} />}
       </Match>
-      <Match when={p.modal?.kind === "oopz_channel_create" ? p.modal : undefined}>
-        {(m) => <OopzChannelCreateModal spec={m().spec} onClose={p.onClose} />}
+      <Match when={p.modal?.kind === "oopz_channel_create" ? p.modal : undefined} keyed>
+        {(m) => <OopzChannelCreateModal spec={m.spec} onClose={p.onClose} />}
       </Match>
-      <Match when={p.modal?.kind === "oopz_channel_setting" ? p.modal : undefined}>
+      <Match when={p.modal?.kind === "oopz_channel_setting" ? p.modal : undefined} keyed>
         {(m) => (
           <OopzChannelSettingModal
-            area={m().area}
-            channelId={m().channelId}
-            initialName={m().initialName}
-            isHome={m().isHome}
+            area={m.area}
+            channelId={m.channelId}
+            initialName={m.initialName}
+            isHome={m.isHome}
             onClose={p.onClose}
           />
         )}
       </Match>
-      <Match when={p.modal?.kind === "delete_category" ? p.modal : undefined}>
+      <Match when={p.modal?.kind === "delete_category" ? p.modal : undefined} keyed>
         {(m) => (
           <ConfirmModal
-            title={m().platform === "oopz" ? "删除分类" : "删除分组"}
-            body={m().platform === "oopz" ? "子频道将保留并移至无分类" : "子频道将保留并移至无分组"}
+            title={m.platform === "oopz" ? "删除分类" : "删除分组"}
+            body={m.platform === "oopz" ? "子频道将保留并移至无分类" : "子频道将保留并移至无分组"}
             confirmLabel="删除"
             danger
             kind="delete-category"
             onConfirm={async () => {
-              if (m().platform === "oopz") await api.oopzGroupDelete(m().guildId, m().groupId);
-              else await api.kookChannelDelete(m().groupId, m().guildId);
-              await reloadChannels(m().guildId);
+              if (m.platform === "oopz") await api.oopzGroupDelete(m.guildId, m.groupId);
+              else await api.kookChannelDelete(m.groupId, m.guildId);
+              await reloadChannels(m.guildId);
             }}
             onClose={p.onClose}
           />
         )}
       </Match>
-      <Match when={p.modal?.kind === "delete_channel" ? p.modal : undefined}>
+      <Match when={p.modal?.kind === "delete_channel" ? p.modal : undefined} keyed>
         {(m) => (
           <ConfirmModal
             title="删除频道"
-            body={`确认删除 ${m().name}`}
+            body={`确认删除 ${m.name}`}
             confirmLabel="删除"
             danger
             kind="delete-channel"
             onConfirm={async () => {
-              if (m().platform === "oopz") await api.oopzChannelDelete(m().guildId, m().channelId);
-              else await api.kookChannelDelete(m().channelId, m().guildId);
-              await reloadChannels(m().guildId);
+              if (m.platform === "oopz") await api.oopzChannelDelete(m.guildId, m.channelId);
+              else await api.kookChannelDelete(m.channelId, m.guildId);
+              await reloadChannels(m.guildId);
             }}
             onClose={p.onClose}
           />

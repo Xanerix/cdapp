@@ -70,6 +70,8 @@ test("OOPZ 16 项权限键完整且高级管理员不绕过私密、角色发言
     expect(hasOopzPrivilege(admin, key)).toBe(true);
   }
   expect(oopzGuildCaps(admin)).toEqual({
+    canCreateInvite: true,
+    manageInvites: false,
     manageCategories: true,
     manageChannels: true,
     manageRoles: false,
@@ -292,4 +294,10 @@ test("OOPZ secret 无密码语音频道始终允许点连，且只读徽章按�
   const plainMember = makeAccess({ myRoles: [102] });
   expect(oopzChannelCaps(plainMember, textCtrl).restrictedBadge).toBe("readonly");
   expect(oopzChannelCaps(plainMember, artCtrl).restrictedBadge).toBe("readonly");
+  expect(oopzGuildCaps(plainMember)).toMatchObject({
+    canCreateInvite: true,
+    manageInvites: false,
+  });
+  expect(oopzChannelCaps(plainMember, textCtrl).canCreateInvite).toBe(true);
+  expect(oopzChannelCaps(plainMember, secretNoPwVoice).canCreateInvite).toBe(false);
 });

@@ -8,9 +8,11 @@ import MapPin from "lucide-solid/icons/map-pin";
 import MessageSquare from "lucide-solid/icons/message-square";
 import Radio from "lucide-solid/icons/radio";
 import Smartphone from "lucide-solid/icons/smartphone";
+import UserPlus from "lucide-solid/icons/user-plus";
 import type { ActivityKind, Platform } from "../../lib/api";
 import { openDmWith } from "../../stores/session";
 import {
+  canInviteUser,
   canMessageUser,
   closeUserCard,
   currentUserCardAnchor,
@@ -29,6 +31,7 @@ import {
   type UserCardView,
 } from "../../stores/userCardView";
 import { titleTop } from "../../stores/window";
+import UserCardInvitePicker from "../invite/UserCardInvitePicker";
 import Kmd, { OopzBio } from "../message/Kmd";
 import Avatar from "./Avatar";
 
@@ -117,9 +120,12 @@ function UserCardDmButton(p: { onClick: () => void }) {
 function UserCardDialog() {
   let root!: HTMLDivElement;
   let scrollBox!: HTMLDivElement;
+  let inviteBtnRef: HTMLButtonElement | undefined;
+  let pickerWrapRef: HTMLDivElement | undefined;
   const [pos, setPos] = createSignal<{ left: number; top: number }>({ left: -9999, top: -9999 });
   const [bannerBroken, setBannerBroken] = createSignal(false);
   const [actIconBroken, setActIconBroken] = createSignal(false);
+  const [inviteOpen, setInviteOpen] = createSignal(false);
 
   const place = () => {
     const anchor = currentUserCardAnchor();
@@ -134,6 +140,7 @@ function UserCardDialog() {
     () => {
       setBannerBroken(false);
       setActIconBroken(false);
+      setInviteOpen(false);
       if (scrollBox) scrollBox.scrollTop = 0;
       if (root && !root.contains(document.activeElement)) root.focus({ preventScroll: true });
       requestAnimationFrame(place);
@@ -171,6 +178,11 @@ function UserCardDialog() {
       if (document.querySelector("dialog[open]")) return;
       e.preventDefault();
       e.stopPropagation();
+      if (inviteOpen()) {
+        setInviteOpen(false);
+        queueMicrotask(() => inviteBtnRef?.focus());
+        return;
+      }
       closeUserCard(true);
     };
     document.addEventListener("pointerdown", onDown, true);
@@ -183,6 +195,8 @@ function UserCardDialog() {
       window.removeEventListener("resize", place);
     });
   });
+
+  createEffect(on(() => inviteOpen(), () => requestAnimationFrame(place), { defer: true }));
 
   const roles = createMemo(() =>
     resolveUserCardRoles(userCard.profile, userCard.seed, userCard.guildId, userCard.platform),
@@ -200,6 +214,7 @@ function UserCardDialog() {
     }),
   );
   const showDm = createMemo(() => canMessageUser());
+  const showInvite = createMemo(() => canInviteUser());
 
   const handleDm = () => {
     const uid = userCard.userId;
@@ -245,12 +260,48 @@ function UserCardDialog() {
                   online={view().online}
                   mobileOnline={view().mobileOnline}
                 />
-                <Show when={showDm()}>
-                  <UserCardDmButton onClick={handleDm} />
+                <Show when={showInvite() || showDm()}>
+                  <div class="user-card-actions">
+                    <Show when={showInvite()}>
+                      <button
+                        ref={inviteBtnRef}
+                        type="button"
+                        class={`user-card-invite-btn ${inviteOpen() ? "active" : ""}`}
+                        aria-expanded={inviteOpen()}
+                        onClick={() => {
+                          if (inviteOpen()) {
+                            const active = document.activeElement;
+                            const inPicker =
+                              active instanceof Node && Boolean(pickerWrapRef?.contains(active));
+                            setInviteOpen(false);
+                            if (inPicker) queueMicrotask(() => inviteBtnRef?.focus());
+                          } else {
+                            setInviteOpen(true);
+                          }
+                        }}
+                      >
+                        <UserPlus size={14} />
+                        <span>{userCard.platform === "oopz" ? "邀请至域" : "邀请至服务器"}</span>
+                      </button>
+                    </Show>
+                    <Show when={showDm()}>
+                      <UserCardDmButton onClick={handleDm} />
+                    </Show>
+                  </div>
                 </Show>
               </div>
               <UserCardIdentity platform={userCard.platform} view={view()} isOwner={isOwner()} />
             </div>
+
+            <Show when={showInvite() && inviteOpen()}>
+              <div ref={pickerWrapRef}>
+                <UserCardInvitePicker
+                  platform={userCard.platform}
+                  userId={userCard.userId}
+                  contextGuildId={userCard.guildId}
+                />
+              </div>
+            </Show>
 
             <Show when={view().activity}>
               {(act) => {

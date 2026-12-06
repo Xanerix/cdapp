@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::super::cache::{CachedMessage, OopzCache};
+pub(super) use super::cards::normalize_oopz_cards;
 use super::markers::{
     extract_oopz_mention_uids, parse_oopz_image_markers, parse_oopz_sticker_markers,
     valid_marker_id,
@@ -102,50 +103,6 @@ pub(super) fn build_mention_part(raw: &Value, content: &str, cache: &OopzCache) 
                 "avatar": p.avatar
             }));
         }
-    }
-    out
-}
-
-pub(super) fn normalize_oopz_cards(raw: &Value) -> Vec<Value> {
-    let Some(cards) = raw.get("cards").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for card in cards {
-        if !card.is_object() {
-            continue;
-        }
-        let item_type = str_any(card, &["itemType", "type"]);
-        let code = str_any(card, &["code"]);
-        if !item_type.eq_ignore_ascii_case("AREA") && code.is_empty() {
-            continue;
-        }
-        let name = str_any(card, &["areaName", "itemName"]);
-        let status = str_any(card, &["status"]);
-        let avatar = str_any(card, &["avatar", "areaAvatar"]);
-        let url = if valid_marker_id(&code) {
-            format!("https://oopz.cn/i/{code}")
-        } else {
-            String::new()
-        };
-        let mut obj = Map::new();
-        obj.insert("type".into(), Value::String("oopz-invite".into()));
-        obj.insert("name".into(), Value::String(name));
-        obj.insert("code".into(), Value::String(code));
-        obj.insert("status".into(), Value::String(status));
-        obj.insert("avatar".into(), Value::String(avatar));
-        obj.insert("url".into(), Value::String(url));
-        if let Some(online) = card.get("onlineCount").and_then(Value::as_u64) {
-            obj.insert("onlineCount".into(), json!(online));
-        }
-        if let Some(members) = card
-            .get("subScribeNum")
-            .or_else(|| card.get("memberCount"))
-            .and_then(Value::as_u64)
-        {
-            obj.insert("memberCount".into(), json!(members));
-        }
-        out.push(Value::Object(obj));
     }
     out
 }

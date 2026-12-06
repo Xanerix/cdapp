@@ -326,6 +326,45 @@ fn preserves_video_metadata_cards_and_gateway_extras() {
 }
 
 #[test]
+fn normalizes_oopz_channel_invite_card_fields() {
+    let cache = OopzCache::default();
+    let ch_invite = normalize_oopz_message(
+        &json!({
+            "messageId": "m-ch-card",
+            "area": "",
+            "channel": "dm-s1",
+            "person": "u1",
+            "timestamp": "1794813653660416",
+            "type": "TEXT",
+            "content": "https://oopz.cn/i/QU4dGZ",
+            "cards": [{
+                "itemType": "TEXT_CHANNEL",
+                "itemId": "ch-text-1",
+                "itemName": "综合文字",
+                "areaId": "area-1",
+                "areaName": "来瓦杯",
+                "channel": "ch-text-1",
+                "channelName": "综合文字",
+                "channelType": "TEXT",
+                "code": "QU4dGZ",
+                "status": "INVITE_NORMAL",
+                "avatar": "https://areacdn.oopz.cn/a.webp"
+            }]
+        }),
+        true,
+        "me",
+        &cache,
+    )
+    .unwrap();
+    assert_eq!(ch_invite["embeds"][0]["type"], "oopz-invite");
+    assert_eq!(ch_invite["embeds"][0]["name"], "来瓦杯");
+    assert_eq!(ch_invite["embeds"][0]["areaId"], "area-1");
+    assert_eq!(ch_invite["embeds"][0]["channelId"], "ch-text-1");
+    assert_eq!(ch_invite["embeds"][0]["channelName"], "综合文字");
+    assert_eq!(ch_invite["embeds"][0]["channelType"], "TEXT");
+}
+
+#[test]
 fn edit_frame_hydrates_mentions_embeds_stickers_and_text_single_media_maps_kind() {
     let cache = OopzCache::default();
     cache.remember_person(CachedPerson {
@@ -350,7 +389,7 @@ fn edit_frame_hydrates_mentions_embeds_stickers_and_text_single_media_maps_kind(
         body: json!({
             "channel": "c1",
             "messageId": "m-ed",
-            "text": "(met)u-edit(met) ![STICKER]('024')",
+            "text": "(met)u-edit(met) ![STICKER]('024') https://oopz.cn/i/NewCd1",
             "editTime": 1_700_000_000_000i64,
             "cards": [{
                 "itemType": "AREA",
@@ -414,4 +453,34 @@ fn edit_frame_hydrates_mentions_embeds_stickers_and_text_single_media_maps_kind(
     .unwrap();
     assert_eq!(missing_img_url["type"], 2);
     assert_eq!(missing_img_url["content"], "");
+}
+
+#[test]
+fn normalize_oopz_cards_maps_article_channel_type() {
+    let cache = OopzCache::default();
+    let art_card_msg = normalize_oopz_message(
+        &json!({
+            "messageId": "m-art-card",
+            "area": "a1",
+            "channel": "c1",
+            "person": "u1",
+            "timestamp": "1794813653660502",
+            "type": "TEXT",
+            "content": "https://oopz.cn/i/ART001",
+            "cards": [{
+                "itemType": "ARTICLE_CHANNEL",
+                "code": "ART001",
+                "status": "INVITE_NORMAL",
+                "areaId": "a1",
+                "areaName": "攻略站",
+                "channel": "ch-art",
+                "channelName": "版规"
+            }]
+        }),
+        false,
+        "me",
+        &cache,
+    )
+    .unwrap();
+    assert_eq!(art_card_msg["embeds"][0]["channelType"], "ARTICLE");
 }

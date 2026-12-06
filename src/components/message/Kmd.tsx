@@ -6,12 +6,15 @@ import { buildKmdMediaSlots } from "../../stores/mediaViewer";
 import { dmPlatform, guildPlatform, names, session } from "../../stores/session";
 import { ui } from "../../stores/ui";
 import { anchorOf, openUserCard } from "../../stores/userCard";
+import { tryOpenInviteLink } from "../../stores/invite";
 import type { Platform } from "../../lib/api";
 import { oopzEmojiUrl, splitOopzPlain } from "../../lib/emoji";
 import { Picture } from "./MediaView";
 
 export function open(e: MouseEvent, href: string) {
   e.preventDefault();
+  e.stopPropagation();
+  if (tryOpenInviteLink(href)) return;
   openUrl(href).catch(() => window.open(href, "_blank", "noopener,noreferrer"));
 }
 
@@ -151,7 +154,14 @@ function Inlines(p: { nodes: Inline[]; media?: MediaCtx; inLink?: boolean }): JS
           case "spl": return <Spoiler><Inlines nodes={n.c} media={p.media} inLink={p.inLink} /></Spoiler>;
           case "font": return <span class={`kmd-font kmd-font-${n.theme}`}><Inlines nodes={n.c} media={p.media} inLink={p.inLink} /></span>;
           case "code": return <code>{n.v}</code>;
-          case "link": return <a class="link" href={n.href} data-tip={n.href} rel="noopener noreferrer" target="_blank" onClick={(e) => open(e, n.href)}><Inlines nodes={n.c} media={p.media} inLink /></a>;
+          case "link":
+            return p.inLink ? (
+              <Inlines nodes={n.c} media={p.media} inLink />
+            ) : (
+              <a class="link" href={n.href} data-tip={n.href} rel="noopener noreferrer" target="_blank" onClick={(e) => open(e, n.href)}>
+                <Inlines nodes={n.c} media={p.media} inLink />
+              </a>
+            );
           case "emj": return <Emoji name={n.name} id={n.id} />;
           case "oopz-emj": return <OopzEmoji hex={n.hex} name={n.name} />;
           case "img":

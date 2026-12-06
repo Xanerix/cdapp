@@ -1,8 +1,41 @@
+use std::collections::HashSet;
+
 use reqwest::Method;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::OopzApi;
 use crate::error::AppResult;
+
+const MAX_UNREAD_AREAS_BATCH: usize = 10;
+const MAX_VOICE_CHANNELS_BATCH: usize = 50;
+const MAX_PERSON_INFOS_BATCH: usize = 200;
+const MAX_AREA_NICKNAMES_BATCH: usize = 200;
+
+fn dedup_non_empty(items: &[String]) -> Vec<&str> {
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let s = item.as_str();
+        if !s.is_empty() && seen.insert(s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn wrap_object_field(field: &str, merged: Map<String, Value>) -> Value {
+    let mut root = Map::with_capacity(1);
+    root.insert(field.to_owned(), Value::Object(merged));
+    Value::Object(root)
+}
+
+fn extend_object_field(merged: &mut Map<String, Value>, val: &Value, field: &str) {
+    if let Some(obj) = val.get(field).and_then(Value::as_object) {
+        for (k, v) in obj {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+}
 
 impl OopzApi {
     pub(crate) async fn subscribed_areas(&self) -> AppResult<Value> {
@@ -59,29 +92,30 @@ impl OopzApi {
         area_id: &str,
         channels: &[String],
     ) -> AppResult<Value> {
-        let body = serde_json::to_string(&serde_json::json!({
-            "area": area_id,
-            "channels": channels,
-        }))?;
-        self.send_json(
-            Method::POST,
-            "/area/v3/channel/membersByChannels",
-            Some(&body),
-        )
-        .await
+        let unique = dedup_non_empty(channels);
+        if unique.is_empty() {
+            return Ok(wrap_object_field("channelMembers", Map::new()));
+        }
+        let mut merged = Map::new();
+        for chunk in unique.chunks(MAX_VOICE_CHANNELS_BATCH) {
+            let body = serde_json::to_string(&json!({
+                "area": area_id,
+                "channels": chunk,
+            }))?;
+            let val = self
+                .send_json(
+                    Method::POST,
+                    "/area/v3/channel/membersByChannels",
+                    Some(&body),
+                )
+                .await?;
+            extend_object_field(&mut merged, &val, "channelMembers");
+        }
+        Ok(wrap_object_field("channelMembers", merged))
     }
 
     pub(crate) async fn person_infos(&self, uids: &[String]) -> AppResult<Value> {
-        let body = serde_json::to_string(&serde_json::json!({
-            "persons": uids,
-            "commonIds": [],
-        }))?;
-        self.send_json(
-            Method::POST,
-            "/client/v1/person/v1/personInfos",
-            Some(&body),
-        )
-        .await
+        self.batched_person_infos(uids, false).await
     }
 
     pub(crate) async fn user_area_nicknames(
@@ -89,12 +123,22 @@ impl OopzApi {
         area_id: &str,
         uids: &[String],
     ) -> AppResult<Value> {
-        let body = serde_json::to_string(&json!({
-            "area": area_id,
-            "uids": uids,
-        }))?;
-        self.send_json(Method::POST, "/area/v2/getUserAreaNicknames", Some(&body))
-            .await
+        let unique = dedup_non_empty(uids);
+        if unique.is_empty() {
+            return Ok(wrap_object_field("nicknames", Map::new()));
+        }
+        let mut merged = Map::new();
+        for chunk in unique.chunks(MAX_AREA_NICKNAMES_BATCH) {
+            let body = serde_json::to_string(&json!({
+                "area": area_id,
+                "uids": chunk,
+            }))?;
+            let val = self
+                .send_json(Method::POST, "/area/v2/getUserAreaNicknames", Some(&body))
+                .await?;
+            extend_object_field(&mut merged, &val, "nicknames");
+        }
+        Ok(wrap_object_field("nicknames", merged))
     }
 
     pub(crate) async fn enter_area(&self, area_id: &str) -> AppResult<Value> {
@@ -127,32 +171,72 @@ impl OopzApi {
 
     #[cfg(windows)]
     pub(crate) async fn person_infos_by_common(&self, common_ids: &[String]) -> AppResult<Value> {
-        let body = serde_json::to_string(&json!({
-            "persons": [],
-            "commonIds": common_ids,
-        }))?;
-        self.send_json(
-            Method::POST,
-            "/client/v1/person/v1/personInfos",
-            Some(&body),
-        )
-        .await
+        self.batched_person_infos(common_ids, true).await
+    }
+
+    async fn batched_person_infos(&self, ids: &[String], by_common: bool) -> AppResult<Value> {
+        let unique = dedup_non_empty(ids);
+        if unique.is_empty() {
+            return Ok(Value::Array(Vec::new()));
+        }
+        let single_batch = unique.len() <= MAX_PERSON_INFOS_BATCH;
+        let mut merged = Vec::new();
+        for chunk in unique.chunks(MAX_PERSON_INFOS_BATCH) {
+            let body = if by_common {
+                serde_json::to_string(&json!({
+                    "persons": [],
+                    "commonIds": chunk,
+                }))?
+            } else {
+                serde_json::to_string(&json!({
+                    "persons": chunk,
+                    "commonIds": [],
+                }))?
+            };
+            let val = self
+                .send_json(
+                    Method::POST,
+                    "/client/v1/person/v1/personInfos",
+                    Some(&body),
+                )
+                .await?;
+            match val {
+                Value::Array(arr) => merged.extend(arr),
+                Value::Null => {}
+                other if single_batch => return Ok(other),
+                _ => {}
+            }
+        }
+        Ok(Value::Array(merged))
     }
 
     pub(crate) async fn areas_unread(&self, areas: &[String]) -> AppResult<Value> {
-        let body = serde_json::to_string(&json!({ "areas": areas }))?;
-        self.send_json(Method::POST, "/im/session/v1/areasUnread", Some(&body))
+        self.batched_areas_unread("/im/session/v1/areasUnread", "unReads", areas)
             .await
     }
 
     pub(crate) async fn areas_mention_unread(&self, areas: &[String]) -> AppResult<Value> {
-        let body = serde_json::to_string(&json!({ "areas": areas }))?;
-        self.send_json(
-            Method::POST,
-            "/im/session/v1/areasMentionUnread",
-            Some(&body),
-        )
-        .await
+        self.batched_areas_unread("/im/session/v1/areasMentionUnread", "mentionUnReads", areas)
+            .await
+    }
+
+    async fn batched_areas_unread(
+        &self,
+        target: &str,
+        field: &str,
+        areas: &[String],
+    ) -> AppResult<Value> {
+        let unique = dedup_non_empty(areas);
+        if unique.is_empty() {
+            return Ok(wrap_object_field(field, Map::new()));
+        }
+        let mut merged = Map::new();
+        for chunk in unique.chunks(MAX_UNREAD_AREAS_BATCH) {
+            let body = serde_json::to_string(&json!({ "areas": chunk }))?;
+            let val = self.send_json(Method::POST, target, Some(&body)).await?;
+            extend_object_field(&mut merged, &val, field);
+        }
+        Ok(wrap_object_field(field, merged))
     }
 
     pub(crate) async fn general_settings(&self) -> AppResult<Value> {

@@ -15,6 +15,7 @@ export const openSharePicker = () => {
   closeUserCard(false);
   setOpen(true);
 };
+export const closeSharePicker = () => setOpen(false);
 
 function Thumb(props: { source: ShareSource }) {
   const [src] = createResource(() => api.shareThumbnail(props.source.kind, props.source.id).catch(() => null));
@@ -77,7 +78,9 @@ export default function ScreenSharePicker() {
       close();
     };
     const back = document.activeElement as HTMLElement | null;
-    onCleanup(() => back?.isConnected && back.focus());
+    onCleanup(() => {
+      if (!document.querySelector(".settings") && back?.isConnected) back.focus();
+    });
     let box!: HTMLDivElement;
     const trap = (e: KeyboardEvent) => {
       if (e.key === "Escape") return close();

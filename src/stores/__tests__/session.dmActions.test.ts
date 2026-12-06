@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, expect, test } from "bun:test";
 import {
   CODE_A,
+  CODE_B,
   auto,
   calls,
   chat,
@@ -13,21 +14,29 @@ import {
   pmStr,
   release,
   resetKookSession,
+  settle,
   setupDmA,
+  setupOopzAuto,
   sysEv,
 } from "./helpers/sessionFixture";
 
 installSessionMocks();
 
 const {
-  session, setSession, openDm, canSend, logout, verify, onGatewayStatus, onEvent,
+  session, setSession, setOopzSession, enterWorkspace, openDm, canSend, logout, logoutKook, logoutOopz, verify, onGatewayStatus, onEvent,
   editMessage, deleteMessage, toggleReaction, canEdit, canDelete, canReact,
-  stageFiles, submit, selectDm, loadDmHistory, dmKey, msgKey,
+  stageFiles, submit, send, selectDm, loadDms, loadDmHistory, dmKey, msgKey,
 } = await import("../session");
+const { resetInviteModals } = await import("../invite");
 const { ui } = await import("../ui");
 
 beforeAll(() => installSessionMocks());
-beforeEach(() => resetKookSession(logout, setSession));
+beforeEach(async () => {
+  await resetKookSession(logout, setSession);
+  resetInviteModals();
+  await logoutOopz().catch(() => {});
+  calls.length = 0;
+});
 
 const DM = { kind: "dm" as const, chatId: CODE_A };
 
@@ -215,4 +224,251 @@ test("私信有限历史页保留同毫秒边界消息", async () => {
   auto.dm_messages = () => pg([dmMsg("boundary", 10), dmMsg("new", 30)], false);
   await loadDmHistory(CODE_A);
   expect(session.messages[dmKey(CODE_A)].map((m) => m.id)).toEqual(["boundary", "same-time", "new"]);
+});
+
+test("A-1 场景 2：接收端未打开私信会话时收到实时邀请及正反向编辑事件准确同步摘要并隔离双平台重置", async () => {
+  const oopzCode = "01OOPZDM02";
+  auto.dm_chats = ({ platform } = {}) =>
+    platform === "oopz"
+      ? { items: [{ ...chat(oopzCode, "ou2", 5, 0, "初值O"), platform: "oopz" }], page: 1, pageTotal: 1, total: 1 }
+      : { items: [chat(CODE_A, "u1", 5, 0, "初值K")], page: 1, pageTotal: 1, total: 1 };
+  auto.kook_invite_preview = ({ code }) => ({
+    valid: true,
+    expired: false,
+    message: "",
+    code,
+    targetType: "text",
+    guildId: "GK",
+    guildName: code === "KInv1" ? "开黑服" : "二号服",
+    guildIcon: "",
+    defaultChannelId: "",
+    channelId: "",
+    channelName: "",
+    channelType: 1,
+    joined: false,
+    inviterName: "",
+    inviterAvatar: "",
+  });
+  auto.oopz_invite_detail = ({ code }) => ({
+    valid: true,
+    expired: false,
+    code,
+    itemType: "AREA",
+    areaId: "GO",
+    areaName: "来瓦域",
+    areaAvatar: "",
+    banner: "",
+    desc: "",
+    channelId: "",
+    channelName: "",
+    channelType: "",
+  });
+  setSession({ oopz: { uid: "oopz-me", pid: "1", name: "Me", avatar: "" } });
+  await loadDms();
+
+  onEvent({
+    type: 1,
+    channelType: "PERSON",
+    fromUserId: "u1",
+    toUserId: "me",
+    msgId: "km-live-1",
+    msgTimestamp: 100,
+    content: JSON.stringify({
+      content: "[https://kook.vip/KInv1](https://kook.vip/KInv1)",
+      extra: { code: CODE_A, type: 9, author: { id: "u1", username: "u1" } },
+    }),
+  });
+  await settle();
+  expect(session.messages[dmKey(CODE_A)]).toBeUndefined();
+  expect(session.dms.find((d) => d.code === CODE_A)?.preview).toBe("[服务器邀请] 开黑服");
+
+  onEvent(sysEv("private_message_updated", { code: CODE_A, rong_id: "km-live-1", type: 9, content: "不打游戏了", updated_at: 110 }));
+  await settle();
+  expect(session.dms.find((d) => d.code === CODE_A)?.preview).toBe("不打游戏了");
+
+  onEvent(
+    sysEv("private_message_updated", {
+      code: CODE_A,
+      rong_id: "km-live-1",
+      type: 9,
+      content: "来新服 [https://kook.vip/KInv2](https://kook.vip/KInv2)",
+      updated_at: 120,
+    }),
+  );
+  await settle();
+  expect(session.dms.find((d) => d.code === CODE_A)?.preview).toBe("[服务器邀请] 二号服");
+
+  onEvent({
+    platform: "oopz",
+    channelType: "PERSON",
+    type: "PRIVATE_MSG",
+    fromUserId: "ou2",
+    msgId: "om-live-1",
+    msgTimestamp: 200,
+    content: { content: "https://oopz.cn/i/OInv1", extra: { code: oopzCode, type: 1, author: { id: "ou2", username: "ou2" } } },
+  });
+  await settle();
+  expect(session.messages[dmKey(oopzCode)]).toBeUndefined();
+  expect(session.dms.find((d) => d.code === oopzCode)?.preview).toBe("[域邀请] 来瓦域");
+
+  await logoutKook();
+  onEvent({
+    platform: "oopz",
+    type: "SYS_MSG",
+    content: { type: "private_message_updated", body: { code: oopzCode, msg_id: "om-live-1", type: 1, content: "明天再玩", updated_at: 210 } },
+  });
+  await settle();
+  expect(session.dms.find((d) => d.code === oopzCode)?.preview).toBe("明天再玩");
+});
+
+test("A-1 场景 3：编辑非末尾早期私信消息不覆盖最新摘要，冷启动无跟踪快照时触发 loadDms 刷新", async () => {
+  const codeCold = "c".repeat(32);
+  auto.dm_chats = () => ({
+    items: [
+      chat(CODE_A, "u1", 20, 0, "最新消息不变"),
+      chat(CODE_B, "u2", 5, 0, "旧B"),
+      chat(codeCold, "u3", 15, 0, "[服务器邀请] 旧邀请"),
+    ],
+    page: 1,
+    pageTotal: 1,
+    total: 3,
+  });
+  auto.dm_messages = () =>
+    pg([
+      { ...dmMsg("d-early", 1, "me"), type: 9, content: "早期文字" },
+      { ...dmMsg("d-latest", 20, "me"), type: 9, content: "最新消息不变" },
+    ]);
+  auto.update_dm_message = () => null;
+  auto.kook_invite_preview = ({ code }) => ({
+    valid: true,
+    expired: false,
+    message: "",
+    code,
+    targetType: "text",
+    guildId: "GE",
+    guildName: "早期服",
+    guildIcon: "",
+    defaultChannelId: "",
+    channelId: "",
+    channelName: "",
+    channelType: 1,
+    joined: false,
+    inviterName: "",
+    inviterAvatar: "",
+  });
+
+  openDm();
+  await settle();
+  await selectDm(CODE_A);
+
+  expect(await editMessage(dmKey(CODE_A), "d-early", "https://kook.vip/EarlyInv")).toBe(true);
+  await settle();
+  expect(session.messages[dmKey(CODE_A)]?.[0]?.embeds?.[0]).toMatchObject({ t: "kook-invite", name: "早期服" });
+  expect(session.dms.find((d) => d.code === CODE_A)?.preview).toBe("最新消息不变");
+
+  onEvent(sysEv("private_message_updated", { code: CODE_A, rong_id: "d-early", type: 9, content: "又改早期", updated_at: 30 }));
+  expect(session.dms.find((d) => d.code === CODE_A)?.preview).toBe("最新消息不变");
+
+  onEvent(pmStr(CODE_B, "b-latest", 50, "u2"));
+  await settle();
+  calls.length = 0;
+  onEvent(sysEv("private_message_updated", { code: CODE_B, rong_id: "b-older", type: 9, content: "旧消息修改", updated_at: 55 }));
+  await settle();
+  expect(session.dms.find((d) => d.code === CODE_B)?.preview).toBe("b-latest");
+  expect(calls.some((c) => c.cmd === "dm_chats")).toBe(false);
+
+  auto.dm_chats = () => ({
+    items: [
+      chat(CODE_A, "u1", 20, 0, "最新消息不变"),
+      chat(CODE_B, "u2", 50, 0, "b-latest"),
+      chat(codeCold, "u3", 15, 0, "服务端新摘要"),
+    ],
+    page: 1,
+    pageTotal: 1,
+    total: 3,
+  });
+  onEvent(sysEv("private_message_updated", { code: codeCold, rong_id: "cold-1", type: 9, content: "服务端新摘要", updated_at: 99 }));
+  await settle();
+  expect(calls.some((c) => c.cmd === "dm_chats")).toBe(true);
+  expect(session.dms.find((d) => d.code === codeCold)?.preview).toBe("服务端新摘要");
+});
+
+test("R7-C2-1：OOPZ 私信撤回最新消息回退摘要且不拉旧会话，现存末尾后续编辑继续同步；KOOK 毫秒消息删除对齐服务端", async () => {
+  await logout();
+  const oopzCode = "01OOPZDEL1";
+  let seq = 0;
+  setupOopzAuto(0, {
+    dm_chats: ({ platform } = {}) =>
+      platform === "oopz"
+        ? { items: [{ ...chat(oopzCode, "ou2", 200, 0, "[域邀请] 残留旧值"), platform: "oopz" }], page: 1, pageTotal: 1, total: 1 }
+        : { items: [], page: 1, pageTotal: 1, total: 0 },
+    dm_messages: () => pg([]),
+    send_direct: () => {
+      seq++;
+      return { id: `om-${seq}`, code: oopzCode, createAt: seq * 100, rawTimestamp: `${seq * 100}000` };
+    },
+    delete_dm_message: () => null,
+    update_dm_message: () => null,
+    oopz_invite_detail: ({ code }) => ({
+      valid: true,
+      expired: false,
+      code,
+      itemType: "AREA",
+      areaId: `a-${code}`,
+      areaName: code === "DelInv" ? "待撤回域" : "重编新域",
+      areaAvatar: "",
+      banner: "",
+      desc: "",
+      channelId: "",
+      channelName: "",
+      channelType: "",
+    }),
+  });
+  setOopzSession({ uid: "oopz-me", pid: "1", name: "Me", avatar: "" });
+  await enterWorkspace();
+  await loadDms();
+  await selectDm(oopzCode);
+
+  expect(send(ui.target, "第一条文字")).toBe(true);
+  await settle();
+  expect(send(ui.target, "https://oopz.cn/i/DelInv")).toBe(true);
+  await settle();
+  expect(session.dms.find((d) => d.code === oopzCode)?.preview).toBe("[域邀请] 待撤回域");
+
+  calls.length = 0;
+  expect(await deleteMessage(dmKey(oopzCode), "om-2")).toBe(true);
+  onEvent({ platform: "oopz", type: "SYS_MSG", content: { type: "private_message_deleted", body: { code: oopzCode, msg_id: "om-2" } } });
+  await settle();
+  expect(calls.some((c) => c.cmd === "dm_chats")).toBe(false);
+  expect(session.dms.find((d) => d.code === oopzCode)).toMatchObject({ preview: "第一条文字", latestAt: 100 });
+
+  expect(await editMessage(dmKey(oopzCode), "om-1", "改后文字")).toBe(true);
+  expect(session.dms.find((d) => d.code === oopzCode)?.preview).toBe("改后文字");
+  expect(await editMessage(dmKey(oopzCode), "om-1", "https://oopz.cn/i/ReInv")).toBe(true);
+  await settle();
+  expect(session.dms.find((d) => d.code === oopzCode)?.preview).toBe("[域邀请] 重编新域");
+
+  await resetKookSession(logout, setSession);
+  await logoutOopz().catch(() => {});
+  auto.dm_chats = () => ({ items: [chat(CODE_A, "u1", 1000, 0, "旧K")], page: 1, pageTotal: 1, total: 1 });
+  auto.kook_invite_preview = ({ code }) => ({
+    valid: true, expired: false, message: "", code, targetType: "text", guildId: "GK", guildName: "毫秒服",
+    guildIcon: "", defaultChannelId: "", channelId: "", channelName: "", channelType: 1, joined: false, inviterName: "", inviterAvatar: "",
+  });
+  await loadDms();
+  onEvent({
+    type: 1, channelType: "PERSON", fromUserId: "u1", toUserId: "me", msgId: "km-ms", msgTimestamp: 1796528398591,
+    content: JSON.stringify({ content: "[https://kook.vip/MsInv](https://kook.vip/MsInv)", extra: { code: CODE_A, type: 9, author: { id: "u1", username: "u1" } } }),
+  });
+  await settle();
+  expect(session.dms.find((d) => d.code === CODE_A)?.preview).toBe("[服务器邀请] 毫秒服");
+
+  auto.dm_chats = () => ({ items: [chat(CODE_A, "u1", 1796528398000, 0, "已删除")], page: 1, pageTotal: 1, total: 1 });
+  onEvent(sysEv("private_message_deleted", { code: CODE_A, rong_id: "km-ms" }));
+  await settle();
+  expect(session.dms.find((d) => d.code === CODE_A)).toMatchObject({ preview: "已删除", latestAt: 1796528398000 });
+  auto.dm_messages = () => pg([{ ...dmMsg("km-early", 1000, "u1"), type: 9, content: "早期" }]);
+  await selectDm(CODE_A);
+  onEvent(sysEv("private_message_updated", { code: CODE_A, rong_id: "km-early", type: 9, content: "早期改后", updated_at: 2000 }));
+  expect(session.dms.find((d) => d.code === CODE_A)?.preview).toBe("早期改后");
 });

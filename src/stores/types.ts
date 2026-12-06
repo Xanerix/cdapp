@@ -37,7 +37,7 @@ export type Group = {
 export type Guild = { id: string; name: string; icon?: string; platform?: Platform; groups: Group[]; loaded?: boolean; failed?: boolean; liveCount?: number };
 export type Quote = {
   id?: string; authorId?: string; author: string; type: number; content: string; text: string;
-  gone?: boolean; sticker?: boolean; item?: ItemMeta; platform?: Platform;
+  gone?: boolean; sticker?: boolean; item?: ItemMeta; embeds?: Embed[]; platform?: Platform;
 };
 export type Reaction = { id: string; name: string; count: number; me: boolean; users: Record<string, boolean> };
 export type Message = {
@@ -54,7 +54,7 @@ export type OutgoingFile = { name: string; size: number; image: boolean; url?: s
 
 export type Outgoing = {
   localId: string; channelId: string; text: string;
-  reply?: { id: string; authorId?: string; author: string; type?: number; content?: string; text: string; sticker?: boolean; item?: ItemMeta; platform?: Platform };
+  reply?: { id: string; authorId?: string; author: string; type?: number; content?: string; text: string; sticker?: boolean; item?: ItemMeta; embeds?: Embed[]; platform?: Platform };
   createAt: number; status: "uploading" | "sending" | "failed" | "uncertain"; error?: string; file?: OutgoingFile;
 };
 

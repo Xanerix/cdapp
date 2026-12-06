@@ -1,6 +1,9 @@
 use super::model::{Channel, GuildAccess};
 
 pub const ADMIN: u64 = 1 << 0;
+pub const MANAGE_GUILD: u64 = 1 << 1;
+pub const CREATE_INVITE: u64 = 1 << 3;
+pub const MANAGE_INVITES: u64 = 1 << 4;
 pub const MANAGE_CHANNELS: u64 = 1 << 5;
 pub const KICK: u64 = 1 << 6;
 pub const BAN: u64 = 1 << 7;
@@ -187,5 +190,18 @@ mod tests {
         assert!(has(p_user, GOLIVE | VOICE_RECORD | LAUNCH_TEAM));
         assert!(!has(p_user, REPLY_POST));
         assert!(!has(p_user, MINI_GAME));
+    }
+
+    #[test]
+    fn invite_permission_bits_and_channel_overwrites() {
+        assert_eq!(MANAGE_GUILD, 2);
+        assert_eq!(CREATE_INVITE, 8);
+        assert_eq!(MANAGE_INVITES, 16);
+        let a = access(VIEW | CREATE_INVITE, &[(7, MANAGE_INVITES)], false);
+        assert!(has(base(&a), CREATE_INVITE | MANAGE_INVITES));
+        let denied = chan(&[(0, 0, CREATE_INVITE)], &[]);
+        assert!(!has(channel(&a, "me", &denied), CREATE_INVITE));
+        let reallowed = chan(&[(0, 0, CREATE_INVITE), (7, CREATE_INVITE, 0)], &[]);
+        assert!(has(channel(&a, "me", &reallowed), CREATE_INVITE));
     }
 }
