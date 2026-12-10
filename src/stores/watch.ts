@@ -4,6 +4,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errorText, type ShareViewer, type WatchEvent } from "../lib/api";
+import { logWarn } from "../lib/diag";
 import { PIP_EVENT, type PipMessage } from "../lib/pip";
 import { ScreenDecoder } from "../lib/screenDecoder";
 import { liveOf } from "./session";
@@ -39,7 +40,7 @@ export const selfWatchable = () => share.phase === "live" && share.watchable && 
 
 export async function setShareVolume(userId: string, percent: number) {
   const v = storeShareVolume(userId, percent);
-  if (watching() && watch.userId === userId && watch.generation) await api.watchVolume(watch.generation, v).catch((e) => console.warn("调整屏幕共享音量失败", e));
+  if (watching() && watch.userId === userId && watch.generation) await api.watchVolume(watch.generation, v).catch((e) => logWarn("调整屏幕共享音量失败", e));
 }
 
 export async function toggleShareMute(userId: string) {
@@ -212,7 +213,7 @@ export async function startWatch(channelId: string, userId: string) {
     });
     if (decoder !== dec) return;
     setWatch("generation", generation);
-    if (shareVolumeOf(userId) !== sent) await api.watchVolume(generation, shareVolumeOf(userId)).catch((e) => console.warn("调整屏幕共享音量失败", e));
+    if (shareVolumeOf(userId) !== sent) await api.watchVolume(generation, shareVolumeOf(userId)).catch((e) => logWarn("调整屏幕共享音量失败", e));
     const buffered = early;
     early = [];
     for (const p of buffered) onWatchEvent(p);
@@ -230,7 +231,7 @@ export async function stopWatch() {
   try {
     await stopped;
   } catch (e) {
-    console.warn("停止观看失败", e);
+    logWarn("停止观看失败", e);
   }
 }
 
@@ -240,7 +241,7 @@ async function leaveMode(mode: WatchMode) {
     if (mode === "screen") await getCurrentWindow().setFullscreen(false);
     await closing;
   } catch (e) {
-    console.warn("恢复观看窗口失败", e);
+    logWarn("恢复观看窗口失败", e);
   }
 }
 
@@ -276,7 +277,7 @@ export async function setWatchMode(mode: WatchMode) {
     if (from === "screen" && mode !== "screen") await getCurrentWindow().setFullscreen(false);
     if (mode === "screen") await getCurrentWindow().setFullscreen(true);
   } catch (e) {
-    console.warn("切换观看方式失败", e);
+    logWarn("切换观看全屏状态失败", e);
   }
   try {
     await done;
@@ -286,7 +287,7 @@ export async function setWatchMode(mode: WatchMode) {
       pipOpen = 0;
       setWatch("mode", from === "screen" ? "stage" : from);
     }
-    console.warn("切换观看方式失败", e);
+    logWarn("切换观看方式失败", e);
   }
 }
 
@@ -296,7 +297,7 @@ function armPipTimer(generation: number, seq: number) {
   pipTimer = setTimeout(() => {
     pipTimer = undefined;
     if (currentPip(generation, seq) && pipReady !== seq) {
-      console.warn("悬浮窗未能就绪");
+      logWarn("悬浮窗未能就绪");
       void setWatchMode("stage");
     }
   }, PIP_READY_TIMEOUT);

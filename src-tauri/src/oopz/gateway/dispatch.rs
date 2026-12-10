@@ -19,6 +19,7 @@ fn handle_chat_frame(
 ) -> Vec<GatewayEvent> {
     let data = unwrap_nested(body);
     let Some(norm) = normalize_oopz_message(&data, is_dm, self_uid, cache) else {
+        log::warn!("OOPZ 网关聊天消息缺少必要字段 is_dm={is_dm}");
         return Vec::new();
     };
     let msg_id = str_any(&norm, &["id"]);
@@ -90,6 +91,7 @@ fn handle_edit_frame(body: &Value, is_guild: bool, cache: &OopzCache) -> Vec<Gat
     let msg_id = str_any(&data, &["messageId", "serverMessageId"]);
     let channel_id = str_any(&data, &["channel"]);
     if msg_id.is_empty() || channel_id.is_empty() {
+        log::warn!("OOPZ 网关编辑事件缺少字段 is_guild={is_guild}");
         return Vec::new();
     }
     let text = data
@@ -136,6 +138,7 @@ fn handle_recall_frame(body: &Value, is_guild: bool) -> Vec<GatewayEvent> {
     let msg_id = str_any(&data, &["messageId", "serverMessageId"]);
     let channel_id = str_any(&data, &["channel"]);
     if msg_id.is_empty() || channel_id.is_empty() {
+        log::warn!("OOPZ 网关撤回事件缺少字段 is_guild={is_guild}");
         return Vec::new();
     }
     let area_id = str_any(&data, &["area"]);
@@ -164,6 +167,7 @@ fn handle_reaction_frame(body: &Value, is_guild: bool) -> Vec<GatewayEvent> {
     let channel_id = str_any(&data, &["channel"]);
     let emoji = str_any(&data, &["emoji"]);
     if msg_id.is_empty() || channel_id.is_empty() || emoji.is_empty() {
+        log::warn!("OOPZ 网关回应事件缺少字段 is_guild={is_guild}");
         return Vec::new();
     }
     let user_id = str_any(&data, &["person", "uid", "operator"]);

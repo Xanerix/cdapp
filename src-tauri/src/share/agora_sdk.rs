@@ -140,13 +140,10 @@ async fn prepare() -> AppResult<PathBuf> {
     }
     log::info!("Agora 分享组件缺少 {} 个文件，开始下载", want.len());
     let http = reqwest::Client::builder().timeout(TIMEOUT).build()?;
-    let zip = http
-        .get(source())
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
+    let (resp, method, clean_url, started) =
+        crate::diag::execute_logged("agora-sdk", http.get(source())).await?;
+    let resp = crate::diag::check_status_logged("agora-sdk", &method, &clean_url, started, resp)?;
+    let zip = resp.bytes().await?;
     let d = dir.clone();
     tauri::async_runtime::spawn_blocking(move || extract(&d, &zip, &want))
         .await

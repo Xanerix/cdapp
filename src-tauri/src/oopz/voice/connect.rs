@@ -290,12 +290,18 @@ async fn attempt(
     sink: &Sink,
     prefs: &Prefs,
 ) -> Outcome {
+    log::info!(
+        "OOPZ 语音加入开始 area={} channel={}",
+        ctx.area_id,
+        ctx.channel_id
+    );
     let Some(ready) =
         await_with_offline_ctl(crate::share::agora_sdk::ensure_ready(), ctl, sink, prefs).await
     else {
         return Outcome::End(EndReason::Left, None);
     };
     if let Err(e) = ready {
+        log::warn!("OOPZ 语音 Agora SDK 未就绪：{e}");
         return Outcome::End(EndReason::JoinFailed, Some(e.to_string()));
     }
     let password = prefs_get(prefs).password.unwrap_or_default();
@@ -323,12 +329,17 @@ async fn attempt(
             code: 40310,
             message,
         }) => {
+            log::warn!("OOPZ enter_channel 需要或密码错误：{message}");
             return Outcome::End(EndReason::Password, Some(message));
         }
         Err(AppError::Unauthorized(m)) => {
+            log::warn!("OOPZ enter_channel 鉴权失效：{m}");
             return Outcome::End(EndReason::Unauthorized, Some(m));
         }
-        Err(e) => return Outcome::End(EndReason::JoinFailed, Some(e.to_string())),
+        Err(e) => {
+            log::warn!("OOPZ enter_channel 失败：{e}");
+            return Outcome::End(EndReason::JoinFailed, Some(e.to_string()));
+        }
     };
     attempt_entered(ctx, &entered, ctl, sink, prefs).await
 }
@@ -345,14 +356,16 @@ fn parse_entered(entered: &Value) -> Result<(String, String, String, bool), Outc
     let room_id = val_str(entered.get("roomId"));
     let token = val_str(entered.get("supplierSign"));
     if room_id.is_empty() || token.is_empty() {
+        log::warn!("OOPZ enter_channel 响应缺少 roomId 或 supplierSign");
         return Err(Outcome::End(
             EndReason::JoinFailed,
             Some("语音房间凭据不完整".into()),
         ));
     }
-    let app_id = parse_rtc_binding(&token)
-        .map(|b| b.app_id)
-        .map_err(|e| Outcome::End(EndReason::JoinFailed, Some(e.to_string())))?;
+    let app_id = parse_rtc_binding(&token).map(|b| b.app_id).map_err(|e| {
+        log::warn!("OOPZ 语音令牌解析失败：{e}");
+        Outcome::End(EndReason::JoinFailed, Some(e.to_string()))
+    })?;
     let disable_to = val_i64(entered.get("disableVoiceTo"));
     let server_disabled = disable_to > now_ms();
     log::info!(
@@ -410,6 +423,7 @@ async fn attempt_entered(
     let voice = match joined_res {
         Some(Ok(v)) => v,
         Some(Err(e)) => {
+            log::warn!("OOPZ AgoraVoice::join 失败：{e}");
             return fail_before_voice(
                 ctx,
                 Outcome::End(EndReason::JoinFailed, Some(e.to_string())),
@@ -417,6 +431,7 @@ async fn attempt_entered(
             .await;
         }
         None => {
+            log::warn!("OOPZ 语音原生线程启动任务失败");
             return fail_before_voice(
                 ctx,
                 Outcome::End(EndReason::JoinFailed, Some("语音启动任务失败".into())),
@@ -433,6 +448,9 @@ async fn attempt_entered(
         .await,
     );
     if let Some(outcome) = fail_outcome {
+        if !matches!(outcome, Outcome::End(EndReason::Left, _)) {
+            log::warn!("OOPZ 语音等待房间就绪异常：{outcome:?}");
+        }
         let _ = tokio::join!(
             voice_native().retire_wait(voice, VOICE_RETIRE_TIMEOUT),
             exit_room(ctx),

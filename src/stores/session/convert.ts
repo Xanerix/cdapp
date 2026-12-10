@@ -1,4 +1,5 @@
 import type { ChannelDto, LiveInfo, Raw } from "../../lib/api";
+import { logUiAnomaly } from "../../lib/diag";
 import type { Channel, Group, Message, Quote, Reaction, User, VoiceUser } from "../types";
 import { parse as parseKmd, toPlain, type Names } from "../../lib/kmarkdown";
 import { parseStandaloneInviteText } from "../../lib/inviteLink";
@@ -59,7 +60,11 @@ export function parseMsgType(a: unknown, b: unknown, fallback: number = Kind.TEX
 
 export const pad = (n: number) => String(n).padStart(2, "0");
 export function stamp(ms: number) {
-  const d = new Date(ms);
+  const safeMs = Number.isFinite(ms) && ms >= 0 ? ms : 0;
+  if (safeMs !== ms) {
+    logUiAnomaly("invalid-timestamp", `消息时间戳异常 value=${String(ms)}`);
+  }
+  const d = new Date(safeMs);
   const today = new Date().toDateString() === d.toDateString();
   const short = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   const day = today ? "今天" : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
@@ -230,6 +235,12 @@ export function toReactions(list: unknown): Reaction[] | undefined {
 }
 
 export function toChannel(c: ChannelDto): Channel {
+  if (c.kind === "unknown") {
+    logUiAnomaly(
+      `unknown-channel:${c.rawKind || c.rawType}`,
+      `遇到未知频道类型 id=${c.id} rawType=${c.rawType} rawKind=${c.rawKind ?? ""}`,
+    );
+  }
   const unknownName = c.rawKind ? "未知频道" : `未知频道（类型 ${c.rawType}）`;
   const fallback = c.kind === "article" ? "未命名帖子频道" : c.kind === "unknown" || c.kind === "radio" ? unknownName : "未命名频道";
   return {
@@ -352,6 +363,7 @@ export function parse(s: unknown): Raw | null {
   try {
     return JSON.parse(s);
   } catch {
+    logUiAnomaly("json-parse", `载荷 JSON 解析失败 len=${s.length}`);
     return null;
   }
 }

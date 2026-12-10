@@ -332,6 +332,7 @@ pub(super) async fn run_connected(
         tokio::select! {
             _ = health_tick.tick() => {
                 if let Some(lost) = check_voice_health(&mut session.health, session.connected_at, Instant::now(), SystemTime::now()) {
+                    log::warn!("OOPZ 语音连接健康检查触发重连：{}", lost.message);
                     break Outcome::Lost(lost);
                 }
             }
@@ -349,20 +350,26 @@ pub(super) async fn run_connected(
             Some(res) = rx.tok.recv() => if let Some(out) = session.on_token_refresh(res) {
                 break out;
             },
-            ev = rx.agora.recv() => match ev {
-                Some(ev) => if let Some(out) = session.on_agora_event(ev) {
+            ev = rx.agora.recv() => if let Some(ev) = ev {
+                if let Some(out) = session.on_agora_event(ev) {
                     break out;
-                },
-                None => break Outcome::Lost(Lost {
+                }
+            } else {
+                log::warn!("OOPZ Agora 事件通道异常断开");
+                break Outcome::Lost(Lost {
                     message: "Agora 事件通道断开".into(),
                     urgent: false,
                     stable: session.connected_at.elapsed() >= health::STABLE_AFTER,
-                }),
+                });
             },
-            ev = rx.bus.recv() => if let Ok(ev) = ev
-                && let Some(out) = session.on_bus_event(ev).await
-            {
-                break out;
+            ev = rx.bus.recv() => match ev {
+                Ok(ev) => if let Some(out) = session.on_bus_event(ev).await {
+                    break out;
+                },
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    log::warn!("OOPZ 语音事件总线滞后，跳过 {skipped} 条事件");
+                }
+                Err(broadcast::error::RecvError::Closed) => {}
             },
         }
     };

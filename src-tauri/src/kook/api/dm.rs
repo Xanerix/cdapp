@@ -92,18 +92,32 @@ impl Api {
     }
 
     pub async fn delete_dm_message(&self, msg_id: &str) -> AppResult<()> {
-        let resp = self
-            .request(
+        let (resp, method, url, started) = Self::send_raw(
+            "kook",
+            self.request(
                 Method::DELETE,
                 &format!("/api/v2/user-chats/message/{msg_id}"),
-            )
-            .send()
-            .await?;
-        if resp.status() == reqwest::StatusCode::BAD_REQUEST {
+            ),
+        )
+        .await?;
+        let status = resp.status().as_u16();
+        let res = if resp.status() == reqwest::StatusCode::BAD_REQUEST {
             let body: Value = resp.json().await.unwrap_or(Value::Null);
-            return dm_delete_result(&body);
+            dm_delete_result(&body)
+        } else {
+            Self::finish(resp).await.map(drop)
+        };
+        if let Err(ref err) = res {
+            crate::diag::log_kook_err(
+                "kook",
+                &method,
+                &url,
+                status,
+                started.elapsed().as_millis(),
+                err,
+            );
         }
-        Self::finish(resp).await.map(drop)
+        res
     }
 
     pub async fn dm_reaction(&self, msg_id: &str, emoji: &str, add: bool) -> AppResult<()> {

@@ -115,8 +115,28 @@ impl Api {
         }
     }
 
+    pub(super) async fn send_raw(
+        service: &str,
+        req: RequestBuilder,
+    ) -> AppResult<(reqwest::Response, String, String, std::time::Instant)> {
+        crate::diag::execute_logged(service, req).await
+    }
+
     pub(super) async fn send(req: RequestBuilder) -> AppResult<Value> {
-        Self::finish(req.send().await?).await
+        let (resp, method, url, started) = Self::send_raw("kook", req).await?;
+        let status = resp.status().as_u16();
+        let res = Self::finish(resp).await;
+        if let Err(ref err) = res {
+            crate::diag::log_kook_err(
+                "kook",
+                &method,
+                &url,
+                status,
+                started.elapsed().as_millis(),
+                err,
+            );
+        }
+        res
     }
 
     pub(super) async fn finish(resp: reqwest::Response) -> AppResult<Value> {
@@ -141,36 +161,46 @@ impl Api {
     }
 
     pub async fn get_external(&self, url: &str) -> AppResult<Value> {
-        let bytes = self
-            .http
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
-        if bytes.starts_with(&[0x1f, 0x8b]) {
+        let (resp, method, clean_url, started) =
+            Self::send_raw("kook-ext", self.http.get(url)).await?;
+        let status = resp.status().as_u16();
+        let resp =
+            crate::diag::check_status_logged("kook-ext", &method, &clean_url, started, resp)?;
+        let bytes = resp.bytes().await?;
+        let decoded = if bytes.starts_with(&[0x1f, 0x8b]) {
             let mut out = Vec::new();
             std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut out)
-                .map_err(|e| AppError::Format(format!("解压失败：{e}")))?;
-            return Ok(serde_json::from_slice(&out)?);
+                .map_err(|e| AppError::Format(format!("解压失败：{e}")))
+                .and_then(|_| serde_json::from_slice(&out).map_err(AppError::Json))
+        } else {
+            serde_json::from_slice(&bytes).map_err(AppError::Json)
+        };
+        if let Err(ref err) = decoded {
+            crate::diag::log_kook_err(
+                "kook-ext",
+                &method,
+                &clean_url,
+                status,
+                started.elapsed().as_millis(),
+                err,
+            );
         }
-        Ok(serde_json::from_slice(&bytes)?)
+        decoded
     }
 
     pub async fn get_bytes(&self, url: &str) -> AppResult<bytes::Bytes> {
-        Ok(self
-            .http
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?)
+        let (resp, method, clean_url, started) =
+            Self::send_raw("kook-asset", self.http.get(url)).await?;
+        let resp =
+            crate::diag::check_status_logged("kook-asset", &method, &clean_url, started, resp)?;
+        Ok(resp.bytes().await?)
     }
 
     pub(super) async fn get_image(&self, url: &str) -> AppResult<(String, String, bytes::Bytes)> {
-        let resp = self.http.get(url).send().await?.error_for_status()?;
+        let (resp, method, clean_url, started) =
+            Self::send_raw("kook-emoji", self.http.get(url)).await?;
+        let resp =
+            crate::diag::check_status_logged("kook-emoji", &method, &clean_url, started, resp)?;
         let final_url = resp.url().as_str().to_owned();
         let content_type = resp
             .headers()
@@ -183,7 +213,20 @@ impl Api {
     }
 
     pub(super) async fn send_v2(req: RequestBuilder) -> AppResult<Value> {
-        Self::finish_v2(req.send().await?).await
+        let (resp, method, url, started) = Self::send_raw("kook-v2", req).await?;
+        let status = resp.status().as_u16();
+        let res = Self::finish_v2(resp).await;
+        if let Err(ref err) = res {
+            crate::diag::log_kook_err(
+                "kook-v2",
+                &method,
+                &url,
+                status,
+                started.elapsed().as_millis(),
+                err,
+            );
+        }
+        res
     }
 
     pub(super) async fn finish_v2(resp: reqwest::Response) -> AppResult<Value> {
@@ -333,7 +376,12 @@ impl Api {
         path: &str,
         query: &Q,
     ) -> AppResult<T> {
-        Ok(serde_json::from_value(self.get(path, query).await?)?)
+        let val = self.get(path, query).await?;
+        serde_json::from_value(val).map_err(|e| {
+            let clean = crate::diag::redact_url(path);
+            log::warn!("KOOK 响应反序列化失败 path={clean}：{e}");
+            AppError::Json(e)
+        })
     }
 }
 

@@ -219,16 +219,58 @@ async fn fetch_font_and_extract(
     http: &reqwest::Client,
     url: &str,
 ) -> Option<HashMap<u32, Vec<u8>>> {
+    let clean_url = crate::diag::redact_url(url);
     if !is_allowed_oopz_url_str(url) {
+        log::warn!("OOPZ 表情字体地址不在白名单 url={clean_url}");
         return None;
     }
-    let resp = http.get(url).send().await.ok()?.error_for_status().ok()?;
-    let bytes = read_bounded_bytes(resp, MAX_FONT_BYTES).await?;
+    let started = Instant::now();
+    let resp = match http.get(url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            crate::diag::log_http_transport_err(
+                "oopz-font",
+                "GET",
+                &clean_url,
+                started.elapsed().as_millis(),
+                &e,
+            );
+            return None;
+        }
+    };
+    let status = resp.status().as_u16();
+    let resp = match resp.error_for_status() {
+        Ok(ok) => ok,
+        Err(e) => {
+            crate::diag::log_http_anomaly(
+                log::Level::Warn,
+                "oopz-font",
+                "GET",
+                &clean_url,
+                status,
+                started.elapsed().as_millis(),
+                &e.to_string(),
+            );
+            return None;
+        }
+    };
+    let Some(bytes) = read_bounded_bytes(resp, MAX_FONT_BYTES).await else {
+        log::warn!("OOPZ 表情字体响应超出大小上限或读取中断 url={clean_url}");
+        return None;
+    };
     if bytes.is_empty() {
+        log::warn!("OOPZ 表情字体响应为空 url={clean_url}");
         return None;
     }
     let extracted = extract_pua_pngs(&bytes);
-    (!extracted.is_empty()).then_some(extracted)
+    if extracted.is_empty() {
+        log::warn!(
+            "OOPZ 表情字体未解析出贴图 url={clean_url} bytes={}",
+            bytes.len()
+        );
+        return None;
+    }
+    Some(extracted)
 }
 
 async fn download_and_extract() -> Option<HashMap<u32, Vec<u8>>> {
@@ -286,7 +328,7 @@ where
     }
     let Some(extracted) = download().await else {
         state.failed_at = Some(Instant::now());
-        log::debug!("OOPZ 表情字体获取失败");
+        log::warn!("OOPZ 表情字体获取失败，进入冷却期");
         return (None, Vec::new());
     };
     state.failed_at = None;

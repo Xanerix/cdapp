@@ -211,7 +211,7 @@ export default function KookChannelFields(p: {
           </div>
           <Show
             when={!p.clearPassword}
-            fallback={<p class="cm-hint">保存后将移除频道密码</p>}
+            fallback={<p class="cm-hint cm-pw-clear-hint">保存后将移除频道密码</p>}
           >
             <div class="pw-wrap">
               <input

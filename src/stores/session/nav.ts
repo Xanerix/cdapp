@@ -1,6 +1,7 @@
 import { batch } from "solid-js";
 import { reconcile } from "solid-js/store";
 import { api, errorKind, type Platform, type Raw } from "../../lib/api";
+import { logUiAnomaly } from "../../lib/diag";
 import { parseFolders, type FolderDto } from "../../lib/guildFolders";
 import type { Channel, Guild } from "../types";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
@@ -143,6 +144,7 @@ export async function selectGuild(id: string) {
   pauseActiveAudio();
   const idx = session.guilds.findIndex((g) => g.id === id);
   if (idx < 0) {
+    if (id) logUiAnomaly(`nav-missing-guild:${id}`, `切换服务器目标不存在 guild=${id}`);
     setUi({ view: id, target: NONE });
     return;
   }
@@ -225,7 +227,10 @@ export function activate(id: string): Promise<boolean> {
 
 export async function selectChannel(id: string) {
   const hit = channelById(id);
-  if (!hit) return;
+  if (!hit) {
+    if (id) logUiAnomaly(`nav-missing-channel:${id}`, `切换频道目标不存在 channel=${id}`);
+    return;
+  }
   const guild = guildById(hit.guildId);
   if (!guild || !isChatChannel(guild, hit.channel)) return;
   const platform = guild.platform ?? "kook";

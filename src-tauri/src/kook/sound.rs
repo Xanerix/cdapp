@@ -139,17 +139,21 @@ async fn refresh_index(api: &Api) -> Index {
 }
 
 async fn download(api: &Api, url: &str, path: &std::path::Path) -> bool {
+    let clean = crate::diag::redact_url(url);
     match api.get_bytes(url).await {
         Ok(bytes) if !bytes.is_empty() => match crate::storage::write(path, &bytes) {
             Ok(()) => true,
             Err(e) => {
-                log::warn!("音效保存失败 {url}：{e}");
+                log::warn!("音效保存失败 {clean}：{e}");
                 false
             }
         },
-        Ok(_) => false,
+        Ok(_) => {
+            log::warn!("音效下载返回空响应 {clean}");
+            false
+        }
         Err(e) => {
-            log::info!("音效下载失败 {url}：{e}");
+            log::warn!("音效下载失败 {clean}：{e}");
             false
         }
     }

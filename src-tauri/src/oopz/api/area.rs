@@ -4,7 +4,7 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 
 use super::OopzApi;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 const MAX_UNREAD_AREAS_BATCH: usize = 10;
 const MAX_VOICE_CHANNELS_BATCH: usize = 50;
@@ -248,16 +248,30 @@ impl OopzApi {
     }
 
     pub(crate) async fn public_cdn_json(&self, raw_url: &str) -> AppResult<Value> {
-        let parsed = validate_public_cdn_url(raw_url)?;
-        let bytes = self
-            .http
-            .get(parsed)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        let parsed = validate_public_cdn_url(raw_url).inspect_err(|e| {
+            log::warn!(
+                "OOPZ CDN 地址校验拒绝 url={}：{e}",
+                crate::diag::redact_url(raw_url)
+            );
+        })?;
+        let (resp, method, clean_url, started) =
+            crate::diag::execute_logged("oopz-cdn", self.http.get(parsed)).await?;
+        let status = resp.status().as_u16();
+        let resp =
+            crate::diag::check_status_logged("oopz-cdn", &method, &clean_url, started, resp)?;
+        let bytes = resp.bytes().await?;
+        serde_json::from_slice(&bytes).map_err(|e| {
+            crate::diag::log_http_anomaly(
+                log::Level::Warn,
+                "oopz-cdn",
+                &method,
+                &clean_url,
+                status,
+                started.elapsed().as_millis(),
+                &format!("kind=json msg={e}"),
+            );
+            AppError::Json(e)
+        })
     }
 
     pub(crate) async fn save_playing_state(

@@ -43,16 +43,20 @@ pub async fn sync() -> AppResult<()> {
     let bytes = if let Some(b) = cached {
         b
     } else {
+        let raw_url = source();
+        let clean_url = crate::diag::redact_url(&raw_url);
+        log::info!("降噪模块未缓存，开始下载 url={clean_url}");
         let http = reqwest::Client::builder().timeout(TIMEOUT).build()?;
-        let b = http
-            .get(source())
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?
-            .to_vec();
+        let (resp, method, _, started) =
+            crate::diag::execute_logged("denoise-wasm", http.get(raw_url)).await?;
+        let resp =
+            crate::diag::check_status_logged("denoise-wasm", &method, &clean_url, started, resp)?;
+        let b = resp.bytes().await?.to_vec();
         if !sha_ok(&b) {
+            log::warn!(
+                "降噪模块 SHA-256 校验失败 url={clean_url} bytes={}",
+                b.len()
+            );
             return Err(AppError::Other("降噪模块校验失败".into()));
         }
         let (p, data) = (path.clone(), b.clone());
@@ -64,7 +68,10 @@ pub async fn sync() -> AppResult<()> {
     tauri::async_runtime::spawn_blocking(move || super::prepare(&bytes))
         .await
         .map_err(|e| AppError::Other(e.to_string()))?
-        .map_err(|e| AppError::Other(format!("降噪模块编译失败：{e:#}")))
+        .map_err(|e| {
+            log::warn!("降噪模块编译失败：{e:#}");
+            AppError::Other(format!("降噪模块编译失败：{e:#}"))
+        })
 }
 
 #[cfg(test)]

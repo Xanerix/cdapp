@@ -319,6 +319,9 @@ where
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        if id.is_empty() {
+            log::warn!("网关 hello 缺少 session_id");
+        }
         *session = Some(Session {
             url,
             id: id.clone(),
@@ -419,6 +422,10 @@ async fn pump<F: FnMut(GatewayEvent)>(
                         let d = v.get("d").cloned().unwrap_or(Value::Null);
                         match (v.get("sn").and_then(Value::as_u64), session.as_mut()) {
                             (Some(n), Some(s)) => order.push(n, d, &mut s.sn, emit),
+                            (None, Some(_)) => {
+                                log::warn!("网关事件帧缺少序号 sn");
+                                emit(GatewayEvent::Event(d));
+                            }
                             _ => emit(GatewayEvent::Event(d)),
                         }
                     }
@@ -446,7 +453,7 @@ async fn pump<F: FnMut(GatewayEvent)>(
                         let id = session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
                         emit(GatewayEvent::Ready { session_id: id, kind: ReadyKind::Resumed });
                     }
-                    _ => {}
+                    other => log::warn!("网关收到未预期的信令帧 s={other:?}"),
                 }
             }
         }

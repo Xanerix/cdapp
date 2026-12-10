@@ -250,15 +250,17 @@ export default function ScreenViewers(p: {
             >
               <div class="screen-viewer-head">{title()}</div>
               <Show when={viewers().length > 0} fallback={<div class="screen-viewer-empty">暂无观众</div>}>
-                <div ref={list} class="screen-viewer-list" tabIndex={0}>
-                  <For each={viewers()}>
-                    {(v) => (
-                      <div class="screen-viewer-row">
-                        <Avatar user={{ id: v.id, name: v.name, avatar: v.avatar || undefined, online: false }} size={24} />
-                        <span class="screen-viewer-name">{v.name}</span>
-                      </div>
-                    )}
-                  </For>
+                <div class="screen-viewer-box">
+                  <div ref={list} class="screen-viewer-list" tabIndex={0}>
+                    <For each={viewers()}>
+                      {(v) => (
+                        <div class="screen-viewer-row">
+                          <Avatar user={{ id: v.id, name: v.name, avatar: v.avatar || undefined, online: false }} size={24} />
+                          <span class="screen-viewer-name">{v.name}</span>
+                        </div>
+                      )}
+                    </For>
+                  </div>
                 </div>
               </Show>
             </div>

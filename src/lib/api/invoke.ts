@@ -1,4 +1,5 @@
 import { invoke as rawInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
+import { logUiAnomaly } from "../diag";
 
 export { rawInvoke };
 export type Raw = Record<string, any>;
@@ -66,7 +67,11 @@ export async function invoke<T>(cmd: string, args?: InvokeArgs, options?: Invoke
   try {
     return await rawInvoke<T>(cmd, args, options);
   } catch (e) {
-    if (errorKind(e) === "unauthorized") onUnauthorized(errorText(e), gen);
+    const parsed = appError(e);
+    if (parsed?.kind === "unauthorized") onUnauthorized(parsed.message, gen);
+    else if (!parsed && cmd !== "client_log") {
+      logUiAnomaly(`ipc:${cmd}`, `命令通道异常 cmd=${cmd}：${errorText(e)}`);
+    }
     throw e;
   }
 }
@@ -76,7 +81,11 @@ export async function invokeOopz<T>(cmd: string, args?: InvokeArgs, options?: In
   try {
     return await rawInvoke<T>(cmd, args, options);
   } catch (e) {
-    if (errorKind(e) === "unauthorized") onOopzUnauthorized(errorText(e), gen);
+    const parsed = appError(e);
+    if (parsed?.kind === "unauthorized") onOopzUnauthorized(parsed.message, gen);
+    else if (!parsed && cmd !== "client_log") {
+      logUiAnomaly(`ipc:${cmd}`, `命令通道异常 cmd=${cmd}：${errorText(e)}`);
+    }
     throw e;
   }
 }

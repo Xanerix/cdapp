@@ -40,6 +40,8 @@ use serde_json::Value;
 use super::crypto;
 use crate::error::{AppError, AppResult};
 
+#[cfg(test)]
+pub(crate) use self::cos::image_dimensions;
 pub(crate) use self::message::parse_official_stickers;
 #[cfg(any(windows, test))]
 pub(crate) use self::voice::parse_rtc_binding;
@@ -169,12 +171,48 @@ impl OopzApi {
         let body_text = body.unwrap_or("");
         let headers = self.build_headers(target, body_text, ts)?;
         let url = format!("{}{target}", self.base_url);
+        let clean_url = crate::diag::redact_url(&url);
+        let method_name = method.as_str().to_owned();
         let mut req = self.http.request(method, url).headers(headers);
         if let Some(b) = body {
             req = req.body(b.to_owned());
         }
-        let resp = req.send().await?;
-        Self::finish(resp).await
+        let started = std::time::Instant::now();
+        let resp = req.send().await.map_err(|e| {
+            crate::diag::log_http_transport_err(
+                "oopz",
+                &method_name,
+                &clean_url,
+                started.elapsed().as_millis(),
+                &e,
+            );
+            AppError::Http(e)
+        })?;
+        let status = resp.status().as_u16();
+        if resp.status().is_redirection() {
+            crate::diag::log_http_anomaly(
+                log::Level::Warn,
+                "oopz",
+                &method_name,
+                &clean_url,
+                status,
+                started.elapsed().as_millis(),
+                "kind=unexpected_redirect",
+            );
+        }
+        let (res, raw_code) = Self::finish_with_code(resp).await;
+        if let Err(ref err) = res {
+            crate::diag::log_oopz_err(
+                "oopz",
+                &method_name,
+                &clean_url,
+                status,
+                started.elapsed().as_millis(),
+                raw_code.as_deref(),
+                err,
+            );
+        }
+        res
     }
 
     fn build_headers(&self, target: &str, body: &str, timestamp_ms: i64) -> AppResult<HeaderMap> {
@@ -209,34 +247,45 @@ impl OopzApi {
         Ok(map)
     }
 
-    async fn finish(resp: reqwest::Response) -> AppResult<Value> {
+    async fn finish_with_code(resp: reqwest::Response) -> (AppResult<Value>, Option<String>) {
         let status = resp.status();
         if status == StatusCode::UNAUTHORIZED {
             let body = resp.bytes().await.unwrap_or_default();
-            let message = serde_json::from_slice::<Value>(&body)
-                .ok()
-                .and_then(|v| extract_message(&v))
+            let parsed = serde_json::from_slice::<Value>(&body).ok();
+            let raw_code = parsed.as_ref().and_then(|v| value_non_empty(v.get("code")));
+            let message = parsed
+                .as_ref()
+                .and_then(extract_message)
                 .unwrap_or_else(|| "凭据无效".into());
-            return Err(AppError::Unauthorized(message));
+            return (Err(AppError::Unauthorized(message)), raw_code);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(AppError::RateLimited);
+            return (Err(AppError::RateLimited), None);
         }
         let err = resp.error_for_status_ref().err();
-        let bytes = resp.bytes().await?;
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => return (Err(AppError::Http(e)), None),
+        };
         if let Some(http_err) = err {
-            if let Ok(v) = serde_json::from_slice::<Value>(&bytes)
-                && let Err(app_err) = unwrap_response(&v)
-            {
-                return Err(app_err);
+            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                let rc = value_non_empty(v.get("code"));
+                if let Err(app_err) = unwrap_response(&v) {
+                    return (Err(app_err), rc);
+                }
             }
-            return Err(AppError::Http(http_err));
+            return (Err(AppError::Http(http_err)), None);
         }
         if bytes.is_empty() {
-            return Ok(Value::Null);
+            return (Ok(Value::Null), None);
         }
-        let v: Value = serde_json::from_slice(&bytes)?;
-        unwrap_response(&v)
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => {
+                let rc = value_non_empty(v.get("code"));
+                (unwrap_response(&v), rc)
+            }
+            Err(e) => (Err(AppError::Json(e)), None),
+        }
     }
 }
 
@@ -259,103 +308,17 @@ pub(crate) fn now_micros_str() -> String {
     micros.to_string()
 }
 
-#[must_use]
-pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
-        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-        return (w > 0 && h > 0).then_some((w, h));
-    }
-    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
-        let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
-        let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
-        return (w > 0 && h > 0).then_some((w, h));
-    }
-    if bytes.starts_with(b"\xff\xd8") {
-        let mut i = 2;
-        while i + 4 <= bytes.len() {
-            if bytes[i] != 0xff {
-                i += 1;
-                continue;
-            }
-            while i < bytes.len() && bytes[i] == 0xff {
-                i += 1;
-            }
-            if i >= bytes.len() {
-                break;
-            }
-            let marker = bytes[i];
-            i += 1;
-            if matches!(marker, 0xd8 | 0xd9 | 0x01 | 0xd0..=0xd7) {
-                continue;
-            }
-            if i + 2 > bytes.len() {
-                break;
-            }
-            let len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
-            if len < 2 || i + len > bytes.len() {
-                break;
-            }
-            if matches!(
-                marker,
-                0xc0 | 0xc1
-                    | 0xc2
-                    | 0xc3
-                    | 0xc5
-                    | 0xc6
-                    | 0xc7
-                    | 0xc9
-                    | 0xca
-                    | 0xcb
-                    | 0xcd
-                    | 0xce
-                    | 0xcf
-            ) && len >= 7
-            {
-                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
-                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
-                return (w > 0 && h > 0).then_some((w, h));
-            }
-            i += len;
-        }
-    }
-    if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        match &bytes[12..16] {
-            b"VP8X" if bytes.len() >= 30 => {
-                let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
-                let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
-                return Some((w, h));
-            }
-            b"VP8 " if bytes.len() >= 30 => {
-                let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff);
-                let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff);
-                return (w > 0 && h > 0).then_some((w, h));
-            }
-            b"VP8L" if bytes.len() >= 25 => {
-                let b = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
-                let w = (b & 0x3fff) + 1;
-                let h = ((b >> 14) & 0x3fff) + 1;
-                return Some((w, h));
-            }
-            _ => {}
-        }
-    }
-    if bytes.len() >= 26 && bytes.starts_with(b"BM") {
-        let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
-        let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).saturating_abs();
-        if w > 0 && h > 0 {
-            return Some((w.cast_unsigned(), h.cast_unsigned()));
-        }
-    }
-    None
-}
-
 fn value_string(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     }
+}
+
+fn value_non_empty(v: Option<&Value>) -> Option<String> {
+    let s = value_string(v);
+    (!s.is_empty()).then_some(s)
 }
 
 fn extract_message(v: &Value) -> Option<String> {

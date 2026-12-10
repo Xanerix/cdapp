@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, MsgType, type Platform, type Raw } from "../../lib/api";
+import { emitClientLog, logUiAnomaly, type LogLevel } from "../../lib/diag";
 import { parseStandaloneInviteText } from "../../lib/inviteLink";
 import { hydrateMessageInviteEmbeds } from "../inviteCache";
 import type { Message } from "../types";
@@ -146,7 +147,7 @@ export type GatewayStatus =
 
 export type SessionExpiredPayload = string | { platform?: Platform; message: string };
 
-export const diag = (message: string, level: "info" | "warn" | "debug" = "info") => void api.clientLog(level, message).catch(() => {});
+export const diag = (message: string, level: LogLevel = "info") => emitClientLog(level, message);
 
 export function onGatewayStatus(st: GatewayStatus) {
   if (st.platform && (session.me || session.oopz) && !platformMeId(st.platform)) return;
@@ -186,10 +187,12 @@ function handleSessionExpired(payload: SessionExpiredPayload) {
     }
     if (hasKook && !hasOopz) expire(msg, kookGen);
     else if (!hasKook && hasOopz) expireOopz(msg, oopzGen);
+    else logUiAnomaly("expired-no-platform", "双平台在线时收到缺少平台标识的会话失效通知");
     return;
   }
   if (hasKook && !hasOopz) expire(payload, kookGen);
   else if (!hasKook && hasOopz) expireOopz(payload, oopzGen);
+  else logUiAnomaly("expired-no-platform", "双平台在线时收到缺少平台标识的会话失效通知");
 }
 
 async function ensureListeners() {
@@ -241,10 +244,20 @@ export function onEvent(d: Raw) {
   if (d.type === "SYS_MSG") return onSystem(parse(d.content), String(d.toUserId ?? d.target_id ?? ""), hint);
   if (d.channelType === "PERSON" || d.type === "PRIVATE_MSG") return onPrivate(d);
   if (d.channelType === "GROUP" || d.type === "CHANNEL_MSG" || d.channel_type === "GROUP") {
-    if (!firstSeen(String(d.msgId ?? ""))) return;
+    const rawMsgId = String(d.msgId ?? "");
+    if (!rawMsgId) {
+      logUiAnomaly("gw-group-no-msgid", "网关群消息缺少 msgId");
+      return;
+    }
+    if (!firstSeen(rawMsgId)) return;
+    const rawChannel = d.toUserId ?? d.target_id;
+    if (rawChannel === undefined || rawChannel === null || String(rawChannel) === "") {
+      logUiAnomaly("gw-group-no-channel", `网关群消息缺少频道标识 msgId=${rawMsgId}`);
+      return;
+    }
     const content = parse(d.content);
     const extra: Raw = parse(d.extra ?? content?.extra) ?? {};
-    const channelId = String(d.toUserId ?? d.target_id);
+    const channelId = String(rawChannel);
     const platform = hint ?? channelPlatform(channelId);
     const author = toUser(extra.author ?? { id: d.fromUserId });
     remember(author);
@@ -281,7 +294,10 @@ export function onEvent(d: Raw) {
     void hydrateMessageInviteEmbeds(channelId, msg, platform);
     if (author.id === platformMeId(platform)) return;
     noteUnread(channelId, guildId, createAt, 0);
+    return;
   }
+  const tag = `${String(d.type ?? "")}:${String(d.channelType ?? d.channel_type ?? "")}`;
+  logUiAnomaly(`gw-unknown-event:${tag}`, `未识别的网关消息帧 type=${String(d.type ?? "")} channelType=${String(d.channelType ?? d.channel_type ?? "")}`);
 }
 
 export function setPreview(channelId: string, text: string) {

@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
+import { logUiAnomaly } from "../../lib/diag";
 import { closeUserCard, onUserCardOpen } from "../../stores/userCard";
 
 export function resolveMenuRestoreEl(e: MouseEvent): HTMLElement | null {
@@ -64,6 +65,11 @@ export default function ContextMenu(p: {
 
   const place = (x: number, y: number) => {
     if (!root || !root.isConnected) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || innerWidth <= 0 || innerHeight <= 0) {
+      logUiAnomaly("menu-geom", `右键菜单坐标或视口异常 pos=(${x},${y}) viewport=${innerWidth}x${innerHeight}`);
+      setPos({ x: 8, y: 8 });
+      return;
+    }
     setPos({
       x: Math.max(8, Math.min(x, innerWidth - root.offsetWidth - 8)),
       y: Math.max(8, Math.min(y, innerHeight - root.offsetHeight - 8)),

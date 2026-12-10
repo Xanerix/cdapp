@@ -35,11 +35,14 @@ impl ConnectedSession<'_> {
                 }
                 None
             }
-            Err(e) => Some(Outcome::Lost(Lost {
-                message: format!("OOPZ 语音令牌续期失败：{e}"),
-                urgent: false,
-                stable: self.connected_at.elapsed() >= health::STABLE_AFTER,
-            })),
+            Err(e) => {
+                log::warn!("OOPZ 语音令牌续期请求失败：{e}");
+                Some(Outcome::Lost(Lost {
+                    message: format!("OOPZ 语音令牌续期失败：{e}"),
+                    urgent: false,
+                    stable: self.connected_at.elapsed() >= health::STABLE_AFTER,
+                }))
+            }
         }
     }
 
@@ -114,30 +117,7 @@ impl ConnectedSession<'_> {
             }
             AgoraEvent::DataStream {
                 uid: auid, data, ..
-            } => {
-                if let Some(ds) = parse_data_stream_msg(&data) {
-                    let peer_id = if ds.uid.is_empty() {
-                        self.resolve_peer_id(auid)
-                    } else {
-                        ds.uid
-                    };
-                    if !peer_id.is_empty() {
-                        let mic_off = ds.m.map(|v| v != 0);
-                        let headset_off = ds.hm.map(|v| v != 0);
-                        log::info!(
-                            "OOPZ 收到成员数据流 auid={auid} peer_id={peer_id} mic_off={mic_off:?} headset_off={headset_off:?}"
-                        );
-                        (self.sink)(VoiceEvent::PeerChanged {
-                            patch: PeerPatch {
-                                id: peer_id,
-                                mic_off,
-                                headset_off,
-                                ..PeerPatch::default()
-                            },
-                        });
-                    }
-                }
-            }
+            } => self.on_agora_data_stream(auid, &data),
             AgoraEvent::Volume {
                 uid: auid, volume, ..
             } => {
@@ -181,6 +161,9 @@ impl ConnectedSession<'_> {
                 self.request_token_refresh();
             }
             AgoraEvent::ConnectionState { state, reason } => {
+                if state != 3 {
+                    log::info!("OOPZ Agora 连接状态变更 state={state} reason={reason}");
+                }
                 return on_agora_connection_state(
                     &mut self.health,
                     state,
@@ -190,9 +173,37 @@ impl ConnectedSession<'_> {
                 )
                 .map(Outcome::Lost);
             }
+            AgoraEvent::Error(code) => {
+                log::warn!("OOPZ Agora 运行期错误 code={code}");
+            }
             _ => {}
         }
         None
+    }
+
+    fn on_agora_data_stream(&self, auid: u32, data: &[u8]) {
+        if let Some(ds) = parse_data_stream_msg(data) {
+            let peer_id = if ds.uid.is_empty() {
+                self.resolve_peer_id(auid)
+            } else {
+                ds.uid
+            };
+            if !peer_id.is_empty() {
+                let mic_off = ds.m.map(|v| v != 0);
+                let headset_off = ds.hm.map(|v| v != 0);
+                log::info!(
+                    "OOPZ 收到成员数据流 auid={auid} peer_id={peer_id} mic_off={mic_off:?} headset_off={headset_off:?}"
+                );
+                (self.sink)(VoiceEvent::PeerChanged {
+                    patch: PeerPatch {
+                        id: peer_id,
+                        mic_off,
+                        headset_off,
+                        ..PeerPatch::default()
+                    },
+                });
+            }
+        }
     }
 
     async fn on_voice_disabled(&mut self, area: String, disable_to: i64) {

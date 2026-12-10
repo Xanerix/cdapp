@@ -168,13 +168,10 @@ fn extract(dir: &Path, zip: &[u8], want: &[&'static Entry]) -> AppResult<()> {
 }
 
 async fn fetch(http: &reqwest::Client, url: &str) -> AppResult<bytes::Bytes> {
-    Ok(http
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?)
+    let (resp, method, clean_url, started) =
+        crate::diag::execute_logged("volc-sdk", http.get(url)).await?;
+    let resp = crate::diag::check_status_logged("volc-sdk", &method, &clean_url, started, resp)?;
+    Ok(resp.bytes().await?)
 }
 
 async fn from_cdn(http: &reqwest::Client, dir: &Path, want: &[&'static Entry]) -> AppResult<()> {

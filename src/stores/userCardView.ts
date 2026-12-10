@@ -5,6 +5,7 @@ import type {
   UserProfileDto,
   UserProfileRoleDto,
 } from "../lib/api";
+import { logUiAnomaly } from "../lib/diag";
 
 export type AnchorRect = {
   left: number;
@@ -120,6 +121,25 @@ export function computeUserCardPosition(
   vw: number,
   vh: number,
 ): { left: number; top: number } {
+  if (
+    !Number.isFinite(anchor.left) ||
+    !Number.isFinite(anchor.top) ||
+    !Number.isFinite(anchor.right) ||
+    !Number.isFinite(anchor.bottom) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    !Number.isFinite(vw) ||
+    !Number.isFinite(vh) ||
+    vw <= 0 ||
+    vh <= 0
+  ) {
+    logUiAnomaly(
+      "usercard-geom",
+      `资料卡定位几何值异常 anchor=(${anchor.left},${anchor.top},${anchor.right},${anchor.bottom}) card=${width}x${height} viewport=${vw}x${vh}`,
+    );
+    const safeInset = Number.isFinite(topInset) ? topInset : 0;
+    return { left: 8, top: Math.max(8, safeInset + 8) };
+  }
   const gap = 10;
   const margin = 8;
   const minTop = topInset + margin;

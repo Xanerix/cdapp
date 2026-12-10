@@ -5,6 +5,7 @@ mod command_permissions;
 mod commands;
 #[cfg(all(target_os = "macos", debug_assertions))]
 mod devshot;
+mod diag;
 pub mod error;
 #[cfg(desktop)]
 mod hotkey;
@@ -53,15 +54,7 @@ fn data_dir_arg() -> Option<std::path::PathBuf> {
 
 fn log_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
-    let default = if cfg!(debug_assertions) {
-        log::LevelFilter::Debug
-    } else {
-        log::LevelFilter::Info
-    };
-    let level = std::env::var("CDAPP_LOG")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default);
+    let level = diag::resolved_log_level();
     let mut targets = vec![Target::new(TargetKind::LogDir { file_name: None })];
     if cfg!(debug_assertions) {
         targets.push(Target::new(TargetKind::Stdout));
@@ -114,7 +107,9 @@ pub fn run() {
     builder
         .setup(|app| {
             use tauri::Manager;
-            if let Some(dir) = data_dir_arg() {
+            let cli_dir = data_dir_arg();
+            let has_cli_dir = cli_dir.is_some();
+            if let Some(dir) = cli_dir {
                 let fixed = dir.join("fixed");
                 storage::init(&fixed, &dir.join("data"), &fixed);
             } else {
@@ -122,6 +117,7 @@ pub fn run() {
                 storage::init(&app.path().app_config_dir()?, &data, &data);
             }
             theme::init(app.handle());
+            diag::env::log_startup_env(app.handle(), has_cli_dir);
             activity::init(app.handle());
             let slot = commands::VoiceSlot::from_prefs(&audio::store::load());
             commands::watch_denoise(app.handle(), &slot.denoise);

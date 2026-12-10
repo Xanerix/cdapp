@@ -40,7 +40,7 @@
 .stage-icon { display: flex; color: var(--c-text-2); }
 .stage-title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-count { font-size: 12px; color: var(--c-text-3); font-variant-numeric: tabular-nums; }
-.stage-grid { display: flex; gap: 10px; margin: -3px; padding: 3px; overflow-x: auto; }
+.stage-grid { display: flex; gap: 10px; margin: -3px; padding: 3px; overflow-x: scroll; overflow-y: hidden; }
 .stage-grid > .stage-card { flex: none; width: 240px; }
 .stage-card { padding: 3px; border-radius: 14px; background: var(--c-fill); outline: 3px solid transparent; outline-offset: 0; transition: outline-color .12s; }
 .stage-card.speaking { outline-color: var(--c-brand); }
@@ -156,9 +156,9 @@
   font-size: 12px; font-weight: 600; line-height: 16px; color: var(--c-text-2);
   font-variant-numeric: tabular-nums;
 }
-.screen-viewer-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.screen-viewer-list:focus { outline: none; }
-.screen-viewer-list:focus-visible { outline: 2px solid var(--c-brand); outline-offset: -2px; border-radius: 8px; }
+.screen-viewer-box { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+:root[data-keyboard] .screen-viewer-box:has(> .screen-viewer-list:focus-visible)::after { content: ""; position: absolute; inset: 0; border-radius: 8px; box-shadow: inset 0 0 0 2px var(--c-brand); pointer-events: none; z-index: 1; }
+.screen-viewer-list { flex: 1; min-height: 0; margin-right: -4px; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; outline: none; display: flex; flex-direction: column; gap: 2px; }
 .screen-viewer-row {
   display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 8px; border-radius: 8px;
 }
@@ -201,10 +201,10 @@
 .stage-btn.leave { color: var(--c-danger-label); }
 .stage-vol-anchor, .stage-menu-anchor, .pop-anchor { position: fixed; width: 0; height: 0; z-index: 60; }
 
-.message-box { flex: 1; overflow-y: auto; position: relative; padding-bottom: 8px; }
+.message-box { flex: 1; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; position: relative; padding-bottom: 8px; }
 .msg-content { -webkit-user-select: text; user-select: text; }
 .msg-content button, .msg-content .reactions, .msg-content .msg-edited, .msg-content .msg-pending, .msg-content .react-error { -webkit-user-select: none; user-select: none; }
-.msg { position: relative; margin: 0 16px; }
+.msg { position: relative; margin: 0 12px 0 16px; }
 .msg.first { margin-top: 17px; }
 .msg.system { margin-top: 8px; margin-bottom: 8px; }
 .msg-wrap { position: relative; padding: 2px 0 2px 60px; border-radius: 16px; }
@@ -242,7 +242,7 @@ button.quote:hover { background: var(--c-fill); }
 .msg.pending .msg-content { opacity: .6; }
 .msg-edited, .msg-pending { font-size: 12px; color: var(--c-text-3); }
 .msg-edit textarea { width: 100%; min-height: 44px; padding: 8px 10px; border: 0; border-radius: 8px; resize: vertical;
-  background: var(--c-hover); color: var(--c-text); font: inherit; }
+  overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; background: var(--c-hover); color: var(--c-text); font: inherit; }
 .msg-edit-tip { font-size: 12px; color: var(--c-text-3); }
 .msg-edit-tip a { color: var(--c-brand-text); cursor: pointer; }
 .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
@@ -254,7 +254,7 @@ button.quote:hover { background: var(--c-fill); }
 .reaction.sending { opacity: .6; cursor: progress; }
 .react-error { margin: 2px 0; font-size: 12px; color: var(--c-danger-label); }
 
-.new-line { display: flex; align-items: center; margin: 17px 24px 0; font-size: 12px; line-height: 18px; color: var(--c-brand-text); }
+.new-line { display: flex; align-items: center; margin: 17px 20px 0 24px; font-size: 12px; line-height: 18px; color: var(--c-brand-text); }
 .new-line::after { content: ""; flex: 1; height: 1px; margin-left: 6px; background: var(--c-text-2); }
 
 .send-ctrl { flex: none; padding: 12px 24px; }
@@ -265,7 +265,7 @@ button.quote:hover { background: var(--c-fill); }
 .send-wrap { position: relative; display: flex; align-items: flex-end; padding: 12px 20px; border-radius: 16px; background: var(--c-fill); }
 .send-wrap .left { padding-right: 4px; }
 .send-wrap textarea { flex: 1; min-width: 0; margin: 3px 0; border: 0; outline: 0; resize: none; background: none;
-  color: var(--c-text); font: 16px/22px var(--font); max-height: 220px; }
+  overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; color: var(--c-text); font: 16px/22px var(--font); max-height: 220px; }
 .send-wrap textarea::placeholder { color: var(--c-placeholder); }
 .send-wrap .right { display: flex; gap: 8px; margin-left: 8px; }
 
@@ -285,14 +285,14 @@ button.quote:hover { background: var(--c-fill); }
   pointer-events: none;
 }
 .members-slot.is-closed { overflow: hidden; }
-.members { width: 100%; height: 100%; flex: none; overflow-x: hidden; overflow-y: auto; }
+.members { width: 100%; height: 100%; flex: none; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; }
 .members-slot.is-opening .members,
 .members-slot.is-closing .members { overflow: hidden; }
-.members-content { width: 241px; min-height: 100%; padding-bottom: 12px; }
-.member-title { display: flex; align-items: center; gap: 4px; padding: 16px 12px 0 24px; margin-bottom: 2px; font-size: 14px; line-height: 18px; }
+.members-content { width: 237px; min-height: 100%; padding-bottom: 12px; }
+.member-title { display: flex; align-items: center; gap: 4px; padding: 16px 8px 0 24px; margin-bottom: 2px; font-size: 14px; line-height: 18px; }
 .member-title-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .member-title-count { flex: none; white-space: nowrap; }
-.member { display: flex; align-items: center; margin: 0 4px 2px 12px; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
+.member { display: flex; align-items: center; margin: 0 8px 2px 12px; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
 .member:hover { background: var(--c-hover); --avatar-cutout: var(--c-hover-solid); }
 .member.offline { opacity: .4; }
 .member .info { flex: 1; margin-left: 8px; min-width: 0; }

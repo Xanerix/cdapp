@@ -1,4 +1,5 @@
 import type { Platform, Raw } from "../../lib/api";
+import { logUiAnomaly } from "../../lib/diag";
 import { isText, Kind, parseEmbeds, parseOopzStickers } from "../../lib/content";
 import { hydrateMessageInviteEmbeds } from "../inviteCache";
 import { voice, voiceActive, voicePlatform } from "../voice";
@@ -91,6 +92,10 @@ export function dropSelfFromVoice(channelId: string) {
 
 export function onSystem(c: Raw | null, target = "", platformHint?: Platform) {
   if (!c) return;
+  if (typeof c.type !== "string" || !c.type) {
+    logUiAnomaly("sys-missing-type", "系统事件缺少有效 type 字段");
+    return;
+  }
   const body = c.body ?? {};
   switch (c.type) {
     case "live_status_changed":
@@ -343,5 +348,8 @@ export function onSystem(c: Raw | null, target = "", platformHint?: Platform) {
       if (i >= 0 && visited.has(gid)) refreshGuild(gid);
       break;
     }
+    default:
+      logUiAnomaly(`sys-unhandled:${c.type}`, `未处理的系统事件 type=${c.type}`, "debug");
+      break;
   }
 }

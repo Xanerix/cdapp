@@ -75,11 +75,14 @@ pub async fn gateway_stop(
 #[tauri::command]
 pub async fn client_log(level: String, message: String) -> AppResult<()> {
     let level = match level.as_str() {
+        "error" => log::Level::Error,
         "warn" => log::Level::Warn,
         "debug" => log::Level::Debug,
         _ => log::Level::Info,
     };
-    let message: String = message.chars().take(500).collect();
-    log::log!(target: "app", level, "{message}");
+    let clean = crate::diag::sanitize_client_message(&message);
+    if !clean.is_empty() {
+        log::log!(target: "app", level, "{clean}");
+    }
     Ok(())
 }

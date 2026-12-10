@@ -85,6 +85,7 @@ export default function QrLogin(p: {
         const s = poll.status;
         if (s === "confirmed" && session.phase === "login") {
           qrRun++;
+          setKookError("");
           setKookStatus("confirmed");
           setConfirming(true);
           const ok = await loginKookComplete(poll.me);
@@ -147,7 +148,14 @@ export default function QrLogin(p: {
           </div>
         </Show>
       </div>
-      <Show when={QR_HINT[kookStatus()]}>
+      <Show
+        when={QR_HINT[kookStatus()]}
+        fallback={
+          <Show when={!kookError() && !canRefresh()}>
+            <div class="qr-hint-slot" aria-hidden="true" />
+          </Show>
+        }
+      >
         {(hint) => (
           <p class={`status-text ${kookStatus() === "scanned" ? "ok" : ""}`} role="status">
             {hint()}

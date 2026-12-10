@@ -71,6 +71,12 @@ where
 {
     *attempt += 1;
     let wait = backoff(*attempt);
+    log::warn!(
+        "OOPZ 网关连接失败：{}；{}ms 后重试（attempt={}）",
+        crate::diag::sanitize_text(&reason),
+        wait.as_millis(),
+        *attempt
+    );
     emit(GatewayEvent::Disconnected {
         reason,
         retry_in: wait,
@@ -94,41 +100,68 @@ where
     F: FnMut(GatewayEvent) + Send,
 {
     let Some((uid, signature)) = api.auth().map(|(u, s)| (u.to_owned(), s.to_owned())) else {
+        log::warn!("OOPZ 网关缺少有效登录凭据");
         emit(GatewayEvent::Expired("登录凭据无效".into()));
         return ConnectStep::Stop;
     };
     let device_id = api.device_id().to_owned();
     let url = build_ws_url(&signature, &device_id, reconnect_flag);
+    let clean_url = crate::diag::redact_url(&url);
     let mut req = match url.into_client_request() {
         Ok(r) => r,
         Err(e) => {
+            log::warn!(
+                "OOPZ 网关地址构造失败：{}",
+                crate::diag::sanitize_text(&e.to_string())
+            );
             emit(GatewayEvent::Expired(e.to_string()));
             return ConnectStep::Stop;
         }
     };
     req.headers_mut()
         .insert("Origin", HeaderValue::from_static("https://web.oopz.cn"));
+    log::info!(
+        "连接 OOPZ 网关 {clean_url} reconnect={reconnect_flag} attempt={}",
+        *attempt
+    );
+    let started = Instant::now();
     let connect = tokio::select! {
         r = timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req)) => r,
         () = wait_stop(stop) => return ConnectStep::Stop,
     };
-    let (mut ws, _) = match connect {
+    let (mut ws, resp) = match connect {
         Ok(Ok(pair)) => pair,
         Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp)))
             if matches!(resp.status().as_u16(), 401 | 403) =>
         {
+            log::warn!("OOPZ 网关握手鉴权拒绝 HTTP {}", resp.status().as_u16());
             emit(GatewayEvent::Expired("会话已失效".into()));
             return ConnectStep::Stop;
         }
-        Ok(Err(e)) => return fail_retry(e.to_string(), attempt, stop, wake, emit).await,
+        Ok(Err(e)) => {
+            return fail_retry(
+                crate::diag::sanitize_text(&e.to_string()),
+                attempt,
+                stop,
+                wake,
+                emit,
+            )
+            .await;
+        }
         Err(_) => return fail_retry("网关连接超时".into(), attempt, stop, wake, emit).await,
     };
+    log::info!(
+        "OOPZ 网关握手完成 {}，耗时 {}ms",
+        resp.status(),
+        started.elapsed().as_millis()
+    );
     let login_msg = match encode_frame(
         253,
         &login_body(&uid, &device_id, &signature, reconnect_flag),
     ) {
         Ok(m) => m,
         Err(e) => {
+            log::warn!("OOPZ 网关登录帧编码失败：{e}");
             emit(GatewayEvent::Expired(e.to_string()));
             return ConnectStep::Stop;
         }
@@ -147,6 +180,7 @@ where
             session_id,
         },
         Err(HelloErr::Unauthorized(msg)) => {
+            log::warn!("OOPZ 网关登录被拒绝：{}", crate::diag::sanitize_text(&msg));
             emit(GatewayEvent::Expired(msg));
             ConnectStep::Stop
         }
@@ -193,11 +227,13 @@ async fn run<F>(
         } else {
             ReadyKind::Rebuilt
         };
+        log::info!("OOPZ 网关已就绪 server_id={session_id} kind={kind:?}");
         emit(GatewayEvent::Ready { session_id, kind });
 
         let (sub_tx, sub_rx) = mpsc::unbounded_channel();
         cache.set_gw_sub(Some(sub_tx));
-        let reason = pump(&mut *ws, &uid, &cache, sub_rx, &mut stop, &mut emit).await;
+        let opened = Instant::now();
+        let (reason, last_frame) = pump(&mut *ws, &uid, &cache, sub_rx, &mut stop, &mut emit).await;
         cache.set_gw_sub(None);
         let _ = (*ws).close(None).await;
 
@@ -206,6 +242,14 @@ async fn run<F>(
         }
         attempt += 1;
         let wait = backoff(attempt);
+        let idle =
+            last_frame.map_or_else(|| "-".into(), |t| format!("{}ms", t.elapsed().as_millis()));
+        log::warn!(
+            "OOPZ 网关断开：{}；连接持续 {}ms，距最后一帧 {idle}，{}ms 后重连（attempt={attempt}）",
+            crate::diag::sanitize_text(&reason),
+            opened.elapsed().as_millis(),
+            wait.as_millis()
+        );
         emit(GatewayEvent::Disconnected {
             reason,
             retry_in: wait,
@@ -235,19 +279,23 @@ where
         .map_err(|_| HelloErr::Retry("等待网关握手超时".into()))?;
         match next {
             Some(Ok(msg)) => {
-                if let Some(frame) = decode_ws_message(&msg)
-                    && frame.event == 1
-                {
-                    let sid = frame
-                        .body
-                        .get("serverId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("oopz")
-                        .to_owned();
-                    return Ok(sid);
+                if let Some(frame) = decode_ws_message(&msg) {
+                    if frame.event == 1 {
+                        let sid = frame
+                            .body
+                            .get("serverId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("oopz")
+                            .to_owned();
+                        return Ok(sid);
+                    }
+                } else if matches!(msg, Message::Text(_) | Message::Binary(_)) {
+                    log::warn!("OOPZ 网关握手阶段收到无法解析的帧");
                 }
             }
-            Some(Err(e)) => return Err(HelloErr::Retry(e.to_string())),
+            Some(Err(e)) => {
+                return Err(HelloErr::Retry(crate::diag::sanitize_text(&e.to_string())));
+            }
             None => return Err(HelloErr::Unauthorized("网关拒绝连接".into())),
         }
     }
@@ -283,15 +331,20 @@ async fn pump<S, F>(
     mut sub_rx: mpsc::UnboundedReceiver<GatewaySubCmd>,
     stop: &mut watch::Receiver<bool>,
     emit: &mut F,
-) -> String
+) -> (String, Option<Instant>)
 where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
         + futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
         + Unpin,
     F: FnMut(GatewayEvent),
 {
+    let mut last_frame: Option<Instant> = None;
     if let Err(e) = send_subscriptions(ws, uid, cache).await {
-        return e;
+        log::warn!(
+            "OOPZ 网关初始订阅发送失败：{}",
+            crate::diag::sanitize_text(&e)
+        );
+        return (e, last_frame);
     }
     let mut next_ping = Instant::now() + HEARTBEAT_EVERY;
     let mut pong_due: Option<Instant> = None;
@@ -301,7 +354,7 @@ where
         let now = Instant::now();
         let next_tick = pong_due.map_or(next_ping, |p| p.min(next_ping));
         tokio::select! {
-            () = wait_stop(stop) => return "已停止".into(),
+            () = wait_stop(stop) => return ("已停止".into(), last_frame),
             cmd = sub_rx.recv() => {
                 if let Some(cmd) = cmd {
                     let msg = match cmd {
@@ -314,7 +367,8 @@ where
                         _ => None,
                     };
                     if let Some(m) = msg && let Err(e) = ws.send(Message::text(m)).await {
-                        return e.to_string();
+                        log::warn!("OOPZ 网关动态订阅发送失败：{}", crate::diag::sanitize_text(&e.to_string()));
+                        return (e.to_string(), last_frame);
                     }
                 }
             }
@@ -323,13 +377,14 @@ where
                     missed += 1;
                     pong_due = None;
                     if missed >= 2 {
-                        return "心跳超时".into();
+                        return ("心跳超时".into(), last_frame);
                     }
+                    log::warn!("OOPZ 网关心跳未按时回应 missed={missed}");
                 }
                 if now >= next_ping {
                     if let Ok(ping) = encode_frame(254, &json!({ "person": uid })) {
                         if let Err(e) = ws.send(Message::text(ping)).await {
-                            return e.to_string();
+                            return (e.to_string(), last_frame);
                         }
                         pong_due = Some(Instant::now() + HEARTBEAT_TIMEOUT);
                     }
@@ -338,14 +393,21 @@ where
             }
             frame = ws.next() => match frame {
                 Some(Ok(Message::Ping(p))) => {
+                    last_frame = Some(Instant::now());
                     if let Err(e) = ws.send(Message::Pong(p)).await {
-                        return e.to_string();
+                        return (e.to_string(), last_frame);
                     }
                 }
                 Some(Ok(Message::Close(c))) => {
-                    return c.map_or_else(|| "连接已关闭".into(), |f| f.reason.to_string());
+                    last_frame = Some(Instant::now());
+                    let why = c.map_or_else(
+                        || "服务端关闭连接".into(),
+                        |f| format!("服务端关闭连接 {} {}", u16::from(f.code), f.reason),
+                    );
+                    return (why, last_frame);
                 }
                 Some(Ok(msg)) => {
+                    last_frame = Some(Instant::now());
                     if let Some(f) = decode_ws_message(&msg) {
                         if f.event == 254 {
                             pong_due = None;
@@ -355,10 +417,12 @@ where
                                 emit(ev);
                             }
                         }
+                    } else if matches!(msg, Message::Text(_) | Message::Binary(_)) {
+                        log::warn!("OOPZ 网关帧无法解析");
                     }
                 }
-                Some(Err(e)) => return e.to_string(),
-                None => return "连接已关闭".into(),
+                Some(Err(e)) => return (e.to_string(), last_frame),
+                None => return ("连接已关闭".into(), last_frame),
             }
         }
     }
@@ -370,9 +434,23 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 async fn wait_retry(stop: &mut watch::Receiver<bool>, wake: &Notify, wait: Duration) -> bool {
+    let waited = std::time::Instant::now();
     tokio::select! {
         () = wait_stop(stop) => true,
-        () = tokio::time::sleep(wait) => false,
-        () = wake.notified() => false,
+        () = tokio::time::sleep(wait) => {
+            let real = waited.elapsed();
+            if real > wait + Duration::from_secs(5) {
+                log::warn!(
+                    "OOPZ 网关退避计划 {}ms，实际 {}ms",
+                    wait.as_millis(),
+                    real.as_millis()
+                );
+            }
+            false
+        }
+        () = wake.notified() => {
+            log::info!("OOPZ 网关收到唤醒，提前重连");
+            false
+        }
     }
 }

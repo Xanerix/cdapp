@@ -169,8 +169,13 @@ where
                     }
                     Some(body)
                 }
-                Some((final_url, _, _)) => {
-                    log::debug!("表情响应无效：{final_url}");
+                Some((final_url, content_type, bytes)) => {
+                    log::warn!(
+                        "表情响应内容异常 url={} content_type={} bytes={}",
+                        crate::diag::redact_url(&final_url),
+                        content_type,
+                        bytes.len()
+                    );
                     if dirty {
                         remove_dirty(file).await;
                     }

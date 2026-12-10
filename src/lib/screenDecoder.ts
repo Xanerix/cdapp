@@ -1,3 +1,5 @@
+import { logUiAnomaly, logWarn } from "./diag";
+
 export type ParsedFrame = { key: boolean; codec: number; width: number; height: number; ts: number; data: Uint8Array };
 
 const HEAD = 14;
@@ -266,13 +268,19 @@ export class ScreenDecoder {
   push(buf: ArrayBuffer) {
     if (this.closed) return;
     const f = parseFrame(buf);
-    if (!f) return;
+    if (!f) {
+      if (buf.byteLength > 0) {
+        logUiAnomaly("decoder-short-frame", `屏幕共享帧头长度不足 bytes=${buf.byteLength}`);
+      }
+      return;
+    }
     if (f.codec === I420) {
       this.raw(f);
       return;
     }
     if (f.codec < H264 || f.codec > VP9) {
       this.stats.dropped++;
+      logUiAnomaly(`decoder-codec:${f.codec}`, `未知屏幕共享编码编号 codec=${f.codec}`);
       return;
     }
     if (f.key) {
@@ -307,6 +315,7 @@ export class ScreenDecoder {
     const { width, height } = f;
     if (!width || !height || width % 2 || height % 2 || f.data.length !== (width * height * 3) / 2) {
       this.stats.dropped++;
+      logUiAnomaly("decoder-i420-geom", `I420 帧尺寸或字节数不匹配 size=${width}x${height} bytes=${f.data.length}`);
       return;
     }
     if (width !== this.width || height !== this.height) {
@@ -323,7 +332,7 @@ export class ScreenDecoder {
       vf = new VideoFrame(f.data, { format: "I420", codedWidth: width, codedHeight: height, timestamp: f.ts });
     } catch (e) {
       this.stats.errors++;
-      console.warn("屏幕共享画面无法显示", e);
+      logWarn("屏幕共享画面无法显示", e);
       return;
     }
     this.stats.decoded++;
@@ -376,7 +385,7 @@ export class ScreenDecoder {
   }
 
   private fail(e: unknown) {
-    console.warn("屏幕共享解码失败", e);
+    logWarn("屏幕共享解码失败", e);
     this.stats.errors++;
     try { this.decoder?.close(); } catch {}
     this.decoder = null;
@@ -387,7 +396,7 @@ export class ScreenDecoder {
 
   close() {
     this.closed = true;
-    cancelAnimationFrame(this.raf);
+    if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
     this.latest?.close();
     this.latest = null;

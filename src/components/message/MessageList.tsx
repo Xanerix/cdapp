@@ -1,6 +1,7 @@
 import { For, Show, batch, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import ArrowDown from "lucide-solid/icons/arrow-down";
 import type { Focus, History, Message } from "../../stores/types";
+import { logUiAnomaly } from "../../lib/diag";
 import { indexAt, prefix, visibleRange } from "../../lib/virtual";
 import MessageItem from "./MessageItem";
 import { MessageSkeleton } from "../common/Skeleton";
@@ -70,6 +71,10 @@ export default function MessageList(p: Props) {
   const [flash, setFlash] = createSignal<string | undefined>();
   let expected = -1;
   const setScroll = (y: number) => {
+    if (!Number.isFinite(y)) {
+      logUiAnomaly("vlist-scroll-nan", `虚拟消息列表滚动目标非有限值 y=${String(y)}`);
+      return;
+    }
     box.scrollTop = y;
     expected = box.scrollTop;
     setTop(expected);
@@ -152,6 +157,10 @@ export default function MessageList(p: Props) {
       const id = el.dataset.id;
       if (!id || !el.isConnected) continue;
       const h = entryHeight(e);
+      if (!Number.isFinite(h) || h > 50_000) {
+        logUiAnomaly("vlist-row-height", `虚拟消息行高异常 id=${id} height=${String(h)}`);
+        continue;
+      }
       if (h > 0 && heights.get(id) !== h) {
         heights.set(id, h);
         changed = true;
