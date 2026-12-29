@@ -1,19 +1,19 @@
 use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(super) struct DataStreamState {
+pub(crate) struct DataStreamState {
     #[serde(default)]
-    pub(super) uid: String,
+    pub(crate) uid: String,
     #[serde(default)]
-    pub(super) cid: Option<u64>,
+    pub(crate) cid: Option<u64>,
     #[serde(default)]
-    pub(super) m: Option<i32>,
+    pub(crate) m: Option<i32>,
     #[serde(default)]
-    pub(super) hm: Option<i32>,
+    pub(crate) hm: Option<i32>,
 }
 
 #[must_use]
-pub(super) fn parse_data_stream_msg(bytes: &[u8]) -> Option<DataStreamState> {
+pub(crate) fn parse_data_stream_msg(bytes: &[u8]) -> Option<DataStreamState> {
     let parsed: DataStreamState = serde_json::from_slice(bytes).ok()?;
     if parsed.uid.is_empty() && parsed.cid.is_none() {
         return None;
@@ -22,7 +22,7 @@ pub(super) fn parse_data_stream_msg(bytes: &[u8]) -> Option<DataStreamState> {
 }
 
 #[must_use]
-pub(super) fn encode_data_stream_msg(
+pub(crate) fn encode_data_stream_msg(
     uid: &str,
     pid_num: u64,
     muted: bool,

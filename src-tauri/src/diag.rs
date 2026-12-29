@@ -1,3 +1,4 @@
+#[cfg(desktop)]
 pub(crate) mod env;
 #[cfg(test)]
 mod tests;

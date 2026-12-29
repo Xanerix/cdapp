@@ -146,12 +146,19 @@ fn open(
 ) -> Result<cpal::Stream, (MicStatus, String)> {
     let fail = |e: cpal::Error| (status_of(e.kind()), format!("无法打开麦克风：{e}"));
     let cfg = device.default_input_config().map_err(fail)?;
+    // Android's default AAudio profile can be stereo even for a mono mic.
+    // Ask the platform for mono instead of averaging a potentially empty lane.
+    let channels = if cfg!(target_os = "android") {
+        1
+    } else {
+        cfg.channels()
+    };
     let cfg = device
         .supported_input_configs()
         .ok()
         .and_then(|mut it| {
             it.find(|r| {
-                r.channels() == cfg.channels()
+                r.channels() == channels
                     && r.sample_format() == cfg.sample_format()
                     && r.min_sample_rate() <= RATE
                     && r.max_sample_rate() >= RATE

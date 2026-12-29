@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="cd-dusk" x2="0.2" y2="1"><stop stop-color="#274c88"/><stop offset=".47" stop-color="#8496c3"/><stop offset=".73" stop-color="#e3ab99"/><stop offset="1" stop-color="#f4be8e"/></linearGradient>
+    <linearGradient id="cd-lake" x2=".2" y2="1"><stop stop-color="#86bfea"/><stop offset=".42" stop-color="#4780bf"/><stop offset="1" stop-color="#405c9e"/></linearGradient>
+    <symbol id="cd-hills" viewBox="0 0 320 126" preserveAspectRatio="xMidYMid slice">
+      <path fill="url(#cd-dusk)" d="M0 0H320V126H0Z"/>
+      <g fill="#fffcdf"><circle cx="233" cy="38" r="17"/><circle cx="125" cy="19" r="1"/><circle cx="56" cy="39" r="1.25"/><circle cx="280" cy="22" r=".85"/><circle cx="91" cy="12" r=".65"/><circle cx="262" cy="44" r="1"/><circle cx="191" cy="31" r=".8"/><path d="M173 9l1 4 4 1-4 1-1 4-1-4-4-1 4-1z"/></g>
+      <g fill="none" stroke="#fff4dd" opacity=".55" stroke-linecap="round"><path d="M221 48h36m-6 3h15M23 42h63m-27 4h46M135 41h30" stroke-width="1.2"/><path d="M210 8l-23 9m-102 7L61 34"/></g>
+      <path d="M0 68L35 50 63 62 105 33 131 57 148 46 195 72 224 66 267 45 283 50 320 30V110H0Z" fill="#7e84ad"/>
+      <path d="M100 36l5-3 26 24-13-4-8-8-7 1-7-2-15 6zM267 45l16 5-5 3-9-3-9 6-16 1z" fill="#e2d2d4"/>
+      <path d="M0 56L25 45 79 71 99 64 145 80 187 76 208 81 259 65 282 72 320 53V96H0Z" fill="#4c6496"/>
+      <path d="M0 83H320V126H0Z" fill="url(#cd-lake)"/>
+      <path d="M208 85h47m-30 4h16m-29 3h32m-19 4h7m-24 3h30m-20 5h9m-25 6h38m-17 4h22m-88-20h39m-15 8h10" fill="none" stroke="#ffdfa5" stroke-linecap="round" stroke-width="1" opacity=".75"/>
+      <path d="M0 43L48 56 74 73 102 77 130 89 172 95 118 99 0 99ZM320 68L281 77 266 85 243 90 282 89 320 90Z" fill="#2e487c"/>
+      <path d="M0 78L51 88 94 101 172 108 196 126H0ZM320 85L299 93 283 103 247 116 202 126H320Z" fill="#192f58"/>
+      <g fill="#14294b"><path id="cd-fir" d="M0 0L-4 12H-2L-7 21H-3L-10 33H-1V39H1V33H10L3 21H7L2 12H4Z"/><use href="#cd-fir" x="296" y="69"/><use href="#cd-fir" transform="translate(279 85) scale(.7)"/><use href="#cd-fir" transform="translate(311 47) scale(1.7)"/><use href="#cd-fir" transform="translate(19 36) scale(1.7)"/><use href="#cd-fir" x="42" y="64"/></g>
+      <path fill="#f9b45f" d="M256 116l10-13 11 12z"/><path fill="#ed755b" d="M266 103l11 12 12-2-10-10z"/><path fill="#ffeb94" d="M263 115l4-8 5 8z"/>
+      <path stroke="#f5fbff" fill="none" opacity=".9" d="M144 28q4-1 6 2 2-5 7-5M164 35q3-1 5 2 1-3 5-4"/>
+    </symbol>
+  </defs>
+</svg>

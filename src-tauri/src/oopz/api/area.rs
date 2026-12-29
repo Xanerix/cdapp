@@ -169,7 +169,7 @@ impl OopzApi {
         self.send_json(Method::GET, &target, None).await
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "android"))]
     pub(crate) async fn person_infos_by_common(&self, common_ids: &[String]) -> AppResult<Value> {
         self.batched_person_infos(common_ids, true).await
     }

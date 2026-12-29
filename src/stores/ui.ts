@@ -1,4 +1,5 @@
 import { createStore } from "solid-js/store";
+import { mobileShell } from "../lib/shell";
 import { readAccount, writeAccount } from "../lib/accountState";
 import type { Embed, ItemMeta } from "../lib/content";
 import type { Platform } from "../lib/api";
@@ -33,8 +34,8 @@ const initial = () => ({
   replies: {} as Record<string, Reply | undefined>,
   staged: {} as Record<string, Staged[]>,
   settings: null as null | "account" | "activity" | "voice" | "appearance" | "hotkey" | "storage",
-  showMembers: true,
-  atBottom: true,
+  showMembers: !mobileShell,
+  atBottom: !mobileShell,
   collapsed: {} as Record<string, boolean>,
   stageCollapsed: false,
 });

@@ -1,4 +1,5 @@
 import type { Channel } from "@tauri-apps/api/core";
+import { mobileShell, mobileUploadBody } from "./shell";
 import type { GuildAccess, OopzChannelAccess, Overwrite, Role, RoleKind, UserOverwrite } from "./perms";
 import {
   errorKind,
@@ -223,6 +224,13 @@ export type HotkeyEntry = { action: string; keys: string } & (
 
 export type GuildFolderInput = { id: string; name: string; color: number | null; guildIds: string[] };
 
+// The desktop login component imports these separately so mobile builds can omit them.
+export const qrLoginApi = {
+  loginQrCode: () => invoke<string>("login_qr_code"),
+  loginQrPoll: (content: string) => invoke<QrStatus>("login_qr_poll", { content }),
+  loginQrCancel: (content: string) => invoke<void>("login_qr_cancel", { content }),
+};
+
 export const api = {
   themePreferences: () => invoke<ThemeSnapshot>("theme_preferences"),
   setThemeMode: (mode: ThemeMode) => invoke<ThemeSnapshot>("set_theme_mode", { mode }),
@@ -280,9 +288,7 @@ export const api = {
   watchPipRatio: (width: number, height: number) => invoke<void>("watch_pip_ratio", { width, height }),
   watchPipClose: () => invoke<void>("watch_pip_close"),
   watchPipCurrent: () => invoke<{ generation: number; seq: number } | null>("watch_pip_current"),
-  loginQrCode: () => invoke<string>("login_qr_code"),
-  loginQrPoll: (content: string) => invoke<QrStatus>("login_qr_poll", { content }),
-  loginQrCancel: (content: string) => invoke<void>("login_qr_cancel", { content }),
+  ...(mobileShell ? {} : qrLoginApi),
   logout: () => invoke<void>("logout"),
   me: (platform?: Platform) => invokePlatform<Raw>(platform, "me"),
   guilds: (platform?: Platform) => invokePlatform<Raw[]>(platform, "guilds"),
@@ -361,8 +367,9 @@ export const api = {
   upload: (id: string, name: string, bytes: Uint8Array, platform?: Platform) => {
     const headers: Record<string, string> = { "x-upload-id": id, "x-file-name": encodeURIComponent(name) };
     if (platform) headers["x-platform"] = platform;
-    if (platform === "oopz") return invokeOopz<AssetDto>("upload", bytes, { headers });
-    return invoke<AssetDto>("upload", bytes, { headers });
+    const body = mobileShell ? mobileUploadBody(bytes) : bytes;
+    if (platform === "oopz") return invokeOopz<AssetDto>("upload", body, { headers });
+    return invoke<AssetDto>("upload", body, { headers });
   },
   uploadCancel: (id: string) => invoke<void>("upload_cancel", { id }),
   gatewayStart: (platform?: Platform) => invokePlatform<void>(platform, "gateway_start"),

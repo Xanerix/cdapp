@@ -7,6 +7,7 @@ import {
   type Raw,
 } from "../../lib/api";
 import { loadCustomGames } from "../activity";
+import { mobileShell } from "../../lib/shell";
 import { resetInviteModals } from "../inviteState";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
 import { loadShareAudio } from "../share";
@@ -44,9 +45,11 @@ async function enterOopz(prefsOwner = false) {
   if (session.me) void loadRailOrder();
   if (prefsOwner) {
     syncActivePlatform("oopz");
-    void loadPeerVolumes(profile.uid);
-    void loadShareAudio(profile.uid);
-    void loadStageCollapsed(profile.uid);
+    if (!mobileShell) {
+      void loadPeerVolumes(profile.uid);
+      void loadShareAudio(profile.uid);
+      void loadStageCollapsed(profile.uid);
+    }
   }
   if (needGateway) {
     try {
@@ -148,9 +151,11 @@ export async function enter(meRaw?: Raw) {
     setSession({ me, phase: "ready", notice: null, error: null, loginTarget: null });
     void loadOpenFolders("kook", me.id);
     if (session.oopz) void loadRailOrder();
-    void loadPeerVolumes(me.id);
-    void loadShareAudio(me.id);
-    void loadStageCollapsed(me.id);
+    if (!mobileShell) {
+      void loadPeerVolumes(me.id);
+      void loadShareAudio(me.id);
+      void loadStageCollapsed(me.id);
+    }
     await startGateway(gen, "kook");
   } catch (e) {
     if (gen !== st.account) return;
@@ -258,7 +263,7 @@ export async function logoutKook() {
   const keepSettings = stayReady && ui.settings !== null;
   resetKook(stayReady ? "ready" : "login", null, keepSettings);
   await api.logout().catch(report);
-  if (session.oopz) void loadCustomGames();
+  if (session.oopz && !mobileShell) void loadCustomGames();
 }
 
 export async function logoutOopz() {
@@ -301,7 +306,7 @@ export function expire(message: string, gen = st.account) {
   ) {
     return;
   }
-  const shouldLeaveKook = voice.platform !== "oopz";
+  const shouldLeaveKook = mobileShell ? voice.platform === "kook" : voice.platform !== "oopz";
   const hadOopz = session.oopz !== null;
   const notice = expiredNotice(message);
   if (session.phase === "ready" && !hadOopz) {

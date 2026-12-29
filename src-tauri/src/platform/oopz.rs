@@ -21,6 +21,7 @@ mod tests;
 mod tests_hydrate;
 mod voice;
 
+#[cfg(desktop)]
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -30,12 +31,13 @@ use tauri::{AppHandle, Manager};
 use super::{
     AccountGuard, AccountGuardCheck, Asset, Channel, ChannelUnread, DmChat, DmPage, DmSent,
     EmojiSet, GuildAccess, GuildFolderEntry, GuildMutes, History, MemberPage, MessageContext,
-    MessageLocation, MuteKind, Platform, PlatformBackend, PreparedVoice, UploadProgress,
-    UserProfile, VoiceStarter,
+    MessageLocation, MuteKind, Platform, PlatformBackend, UploadProgress, UserProfile,
 };
 #[cfg(windows)]
 use super::{PreparedShare, PreparedWatch};
-use crate::commands::{AppState, emit_session_expired, expire_oopz, lock, stop_voice_for};
+use super::{PreparedVoice, VoiceStarter};
+use crate::commands::{AppState, lock};
+use crate::commands::{emit_session_expired, expire_oopz, stop_voice_for};
 use crate::error::{AppError, AppResult};
 use crate::oopz::voice::{OopzVoiceContext, start_with as start_oopz_voice};
 use crate::voice::{MicPrefs, Sink, VoiceSession};
@@ -444,10 +446,12 @@ impl PlatformBackend for OopzBackend {
         Err(AppError::Other("OOPZ 暂不支持封禁成员".into()))
     }
 
+    #[cfg(desktop)]
     fn system_sound_file(&self, name: &str) -> Option<PathBuf> {
         crate::audio::effect::system_file(name)
     }
 
+    #[cfg(desktop)]
     async fn item_sound_file(&self, _item: u64) -> AppResult<Option<PathBuf>> {
         Ok(None)
     }

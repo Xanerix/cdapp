@@ -24,8 +24,47 @@ pub(crate) fn lock(state: &Mutex<AppState>) -> AppResult<std::sync::MutexGuard<'
 
 pub(crate) fn sync_denoise_auth(s: &AppState) -> bool {
     let logged = s.token.is_some() || s.oopz.is_some();
+    #[cfg(desktop)]
     crate::audio::denoise::set_authorized(logged);
     logged
+}
+
+// A cancelled QR poll or a late phone response must never replace a newer login.
+pub(crate) fn begin_kook_login(state: &Mutex<AppState>) -> AppResult<u64> {
+    let mut s = lock(state)?;
+    if s.token.is_some() {
+        return Err(AppError::Other("已登录 KOOK，请先退出当前账号".into()));
+    }
+    s.kook_login_gen = s.kook_login_gen.wrapping_add(1);
+    #[cfg(desktop)]
+    {
+        s.kook_login_qr = None;
+    }
+    Ok(s.kook_login_gen)
+}
+
+// The generation check, credential write, and publication are one critical section.
+pub(crate) fn commit_kook_login(
+    state: &Mutex<AppState>,
+    generation: u64,
+    token: String,
+    me: &serde_json::Value,
+    save: impl FnOnce(&str) -> AppResult<()>,
+) -> AppResult<()> {
+    let mut s = lock(state)?;
+    if generation != s.kook_login_gen || s.token.is_some() {
+        return Err(AppError::Cancelled);
+    }
+    save(&token)?;
+    #[cfg(desktop)]
+    {
+        s.kook_login_qr = None;
+    }
+    s.token = Some(token);
+    s.gate.me = crate::kook::model::id_str(me.get("id"));
+    s.active_platform = Some(crate::platform::Platform::Kook);
+    sync_denoise_auth(&s);
+    Ok(())
 }
 
 pub(crate) fn reset(s: &mut AppState) {
@@ -42,6 +81,7 @@ pub(crate) fn reset(s: &mut AppState) {
     let on_kook_expired = s.on_kook_expired.clone();
     let active_platform = oopz.as_ref().map(|_| crate::platform::Platform::Oopz);
     *s = AppState {
+        kook_login_gen: s.kook_login_gen.wrapping_add(1),
         gateway_gen: s.gateway_gen,
         oopz,
         oopz_device_id,

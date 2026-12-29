@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, State};
 
+#[cfg(desktop)]
 use super::VoiceState;
 use crate::error::AppResult;
 use crate::storage::{self, Info};
@@ -24,6 +25,7 @@ pub async fn storage_info() -> AppResult<StorageInfo> {
     .map_err(|e| crate::error::AppError::Other(e.to_string()))
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn storage_relocate(
     path: PathBuf,
@@ -74,11 +76,13 @@ pub async fn restart(app: AppHandle) -> AppResult<()> {
     app.restart();
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn theme_preferences(app: AppHandle) -> AppResult<crate::theme::Snapshot> {
     crate::theme::current(&app)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn set_theme_mode(
     mode: crate::theme::Mode,

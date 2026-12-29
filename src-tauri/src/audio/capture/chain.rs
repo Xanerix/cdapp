@@ -74,6 +74,8 @@ impl Chain {
         if zero {
             self.reported = true;
         }
+        #[cfg(target_os = "android")]
+        self.denoise.observe_input(&mono);
         self.gain.apply(&mut mono);
         let mut out = self.resampler.process(&mono);
         self.denoise.process(&mut out);

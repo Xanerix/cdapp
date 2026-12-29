@@ -1,6 +1,9 @@
 use std::fmt;
+#[cfg(desktop)]
 use std::fs;
+#[cfg(desktop)]
 use std::io;
+#[cfg(desktop)]
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,6 +14,8 @@ use serde_json::Value;
 
 use super::api::{DEFAULT_HOST, OopzApi, OopzProfile, allowed_host};
 use crate::error::{AppError, AppResult};
+#[cfg(mobile)]
+pub(crate) use crate::native::{clear, load, save};
 
 const REFRESH_WINDOW_SECS: u64 = 3 * 24 * 60 * 60;
 
@@ -60,6 +65,7 @@ pub struct OopzSession {
     pub cred: OopzCredential,
 }
 
+#[cfg(desktop)]
 fn path() -> AppResult<PathBuf> {
     #[cfg(test)]
     if let Some(p) = tests::PATH.get() {
@@ -69,28 +75,35 @@ fn path() -> AppResult<PathBuf> {
         .ok_or_else(|| AppError::Other("凭据存储未初始化".into()))
 }
 
+pub(crate) fn decode_credential(bytes: &[u8]) -> Option<OopzCredential> {
+    serde_json::from_slice::<OopzCredential>(bytes)
+        .ok()
+        .filter(|c| !c.uid.is_empty() && !c.signature.is_empty() && !c.device_id.is_empty())
+        .map(|mut c| {
+            if allowed_host(&c.api_host).is_none() {
+                DEFAULT_HOST.clone_into(&mut c.api_host);
+            }
+            c
+        })
+}
+
+#[cfg(desktop)]
 pub(crate) fn load() -> AppResult<Option<OopzCredential>> {
     match fs::read(path()?) {
-        Ok(b) => Ok(serde_json::from_slice::<OopzCredential>(&b)
-            .ok()
-            .filter(|c| !c.uid.is_empty() && !c.signature.is_empty() && !c.device_id.is_empty())
-            .map(|mut c| {
-                if allowed_host(&c.api_host).is_none() {
-                    DEFAULT_HOST.clone_into(&mut c.api_host);
-                }
-                c
-            })),
+        Ok(b) => Ok(decode_credential(&b)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
 
+#[cfg(desktop)]
 pub(crate) fn save(cred: &OopzCredential) -> AppResult<()> {
     let bytes = crate::storage::json_bytes(cred)?;
     crate::storage::write_raw(&path()?, &bytes, true)?;
     Ok(())
 }
 
+#[cfg(desktop)]
 pub(crate) fn clear() -> AppResult<()> {
     crate::storage::remove_raw(&path()?)?;
     Ok(())

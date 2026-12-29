@@ -1,0 +1,72 @@
+[package]
+name = "cdapp-mobile"
+version = "0.1.0"
+description = "cdapp 移动客户端"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[lib]
+name = "cdapp_mobile_lib"
+crate-type = ["cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "~2.12.5", features = [] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+async-trait = "0.1"
+aws-lc-rs = "1.18"
+base64 = "0.22"
+bytes = "1"
+cpal = "0.18"
+flate2 = "1"
+futures-util = "0.3"
+log = "0.4"
+md-5 = "0.10"
+nnnoiseless = { version = "0.5", default-features = false }
+opus = "0.4"
+rand = "0.10"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "multipart", "query", "stream"] }
+rtc = { version = "0.21", default-features = false, features = ["crypto-aws-lc-rs"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time", "macros", "net"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+url = "2"
+webrtc = { version = "0.21", default-features = false, features = ["runtime-tokio", "crypto-aws-lc-rs"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+serde_json = "1"
+url = "2"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# The KOOK capture callback must finish every 10 ms even in the phone debug build.
+[profile.dev.package.nnnoiseless]
+opt-level = 3
+
+[profile.dev.package.easyfft]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.release]
+lto = true
+opt-level = "s"
+strip = true

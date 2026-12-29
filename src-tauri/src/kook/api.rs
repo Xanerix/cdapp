@@ -24,6 +24,8 @@ mod invite_tests;
 mod message;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::read_http_request;
 mod user;
 mod voice;
 
@@ -59,7 +61,11 @@ fn shared_client() -> AppResult<reqwest::Client> {
         header::REFERER,
         HeaderValue::from_static("https://www.kookapp.cn/app/"),
     );
-    let built = reqwest::Client::builder()
+    #[cfg(desktop)]
+    let builder = reqwest::Client::builder();
+    #[cfg(mobile)]
+    let builder = crate::native::http_client();
+    let built = builder
         .user_agent(USER_AGENT)
         .default_headers(headers)
         .timeout(std::time::Duration::from_secs(15))

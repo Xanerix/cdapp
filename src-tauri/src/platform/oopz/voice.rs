@@ -3,12 +3,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::super::{AccountGuard, ChannelKind, GuildMutes, MuteKind, PreparedVoice};
+use super::super::PreparedVoice;
+use super::super::{AccountGuard, ChannelKind, GuildMutes, MuteKind};
 #[cfg(windows)]
 use super::super::{PreparedShare, PreparedWatch};
+use super::OopzAccountGuard;
+use super::OopzVoiceStarter;
 use super::guild::{channels, resolve_area_id};
 use super::parse::{int_field, str_field};
-use super::{OopzAccountGuard, OopzVoiceStarter};
 use crate::commands::{AppState, expire_oopz, lock, oopz_api_and_cache, with_oopz, with_oopz_api};
 use crate::error::{AppError, AppResult};
 use crate::oopz::api::{OopzApi, OopzProfile};

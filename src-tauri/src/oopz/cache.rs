@@ -186,7 +186,7 @@ impl OopzCache {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "android"))]
     pub(crate) fn subscribe_voice_bus(&self) -> broadcast::Receiver<OopzVoiceBusEvent> {
         self.bus.subscribe()
     }
@@ -532,7 +532,7 @@ impl OopzCache {
             .and_then(|g| g.persons.get(uid).cloned())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "android"))]
     #[must_use]
     pub(crate) fn uid_for_common(&self, cid: &str) -> Option<String> {
         self.inner

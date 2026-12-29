@@ -3,6 +3,7 @@ mod music;
 mod oopz;
 pub mod types;
 
+#[cfg(desktop)]
 use std::path::PathBuf;
 #[cfg(windows)]
 use std::sync::Arc;
@@ -351,8 +352,10 @@ pub(crate) trait PlatformBackend: Send + Sync {
         user_id: &str,
     ) -> AppResult<()>;
 
+    #[cfg(desktop)]
     fn system_sound_file(&self, name: &str) -> Option<PathBuf>;
 
+    #[cfg(desktop)]
     async fn item_sound_file(&self, item: u64) -> AppResult<Option<PathBuf>>;
 }
 

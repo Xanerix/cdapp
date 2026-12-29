@@ -1,4 +1,5 @@
 import { batch } from "solid-js";
+import { mobileShell } from "../../lib/shell";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, errorText, type Platform } from "../../lib/api";
 import { Effect, applyEffectPrefs, playEffect } from "../effects";
@@ -47,8 +48,10 @@ export async function joinVoice(channelId: string, password: string | null = nul
   );
   const stoppedTest = micTest.on ? stopMicTest() : null;
   setCanGoLive(false);
-  api.goliveAllowed(p).then((ok) => { if (my === vt.seq) setCanGoLive(ok); }, () => {});
-  if (platform === "oopz") void retryShareSdk("oopz");
+  if (!mobileShell) {
+    api.goliveAllowed(p).then((ok) => { if (my === vt.seq) setCanGoLive(ok); }, () => {});
+    if (platform === "oopz") void retryShareSdk("oopz");
+  }
   setAgoraFallback(false);
   vt.joining = true;
   vt.wanted = null;
@@ -56,15 +59,16 @@ export async function joinVoice(channelId: string, password: string | null = nul
   vt.early = [];
   vt.selfJoinPending = false;
   setVoice({ ...IDLE, channelId, platform, guildId, phase: "connecting" });
-  setMic(MIC_IDLE);
+  setMic(mobileShell ? { ...MIC_IDLE, muted: true } : MIC_IDLE);
   setOutput(OUT_IDLE);
   try {
     if (stoppedTest) {
       await stoppedTest;
       if (my !== vt.seq) return;
     }
-    await Promise.all([ensureListener(), watchDenoiseFallback().catch(() => {})]);
-    if (stoppedTest && my !== vt.seq) return;
+    if (mobileShell) await ensureListener();
+    else await Promise.all([ensureListener(), watchDenoiseFallback().catch(() => {})]);
+    if ((mobileShell || stoppedTest) && my !== vt.seq) return;
     const sent = mic.muted;
     const sentDeaf = output.deafened;
     const ctx = p ? { platform: p, ...(guildId && platform === "oopz" ? { guildId } : {}) } : undefined;
@@ -102,7 +106,7 @@ export async function leaveVoice() {
   batch(() => {
     setCanGoLive(false);
     setVoice({ ...IDLE });
-    setMic(MIC_IDLE);
+    setMic(mobileShell ? { ...MIC_IDLE, muted: true } : MIC_IDLE);
     setOutput(OUT_IDLE);
   });
   await api.voiceLeave(my).catch(() => {});
@@ -126,7 +130,7 @@ export function rejoinVoice() {
 }
 
 export function voiceNetworkBack() {
-  void checkPtt();
+  if (!mobileShell) void checkPtt();
   if ((voice.phase === "reconnecting" || voice.phase === "connected") && voice.generation) api.voiceWake().catch(() => {});
 }
 
@@ -135,7 +139,7 @@ export function dismissVoice() {
 }
 
 export function resetVoice() {
-  void stopMicTest();
+  if (!mobileShell) void stopMicTest();
   pttUp();
   vt.seq++;
   vt.joining = false;
@@ -147,7 +151,7 @@ export function resetVoice() {
     setCanGoLive(false);
     setAgoraFallback(false);
     setVoice({ ...IDLE });
-    setMic({ muted: false, ...MIC_IDLE });
+    setMic({ muted: mobileShell, ...MIC_IDLE });
     setOutput({ deafened: false, ...OUT_IDLE, volumes: {}, shares: {}, shareBeforeMute: {}, denoised: {} });
   });
   vt.volumeOwner = "";

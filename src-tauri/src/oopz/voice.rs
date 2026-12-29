@@ -1,8 +1,8 @@
 #[cfg(windows)]
 mod connect;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 mod ctl;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 mod health;
 #[cfg(any(windows, test))]
 mod lane;
@@ -10,8 +10,10 @@ mod lane;
 mod mic;
 #[cfg(any(windows, test))]
 mod pcm;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 mod protocol;
+#[cfg(any(windows, target_os = "android"))]
+pub(crate) mod room;
 #[cfg(windows)]
 mod session;
 #[cfg(windows)]
@@ -51,6 +53,9 @@ pub(crate) fn start_with(
     mic: MicPrefs,
 ) -> VoiceSession {
     let channel_id = ctx.channel_id.clone();
+    #[cfg(target_os = "android")]
+    let drive =
+        move |ctx, ctl, sink, prefs| crate::oopz_voice::drive(ctx, generation, ctl, sink, prefs);
     VoiceSession::spawn(
         Platform::Oopz,
         channel_id,
@@ -61,7 +66,14 @@ pub(crate) fn start_with(
     )
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+pub(crate) use self::{
+    ctl::{await_with_offline_ctl, should_exit_room},
+    health::{check_voice_health, on_agora_connection_state, on_wake},
+    protocol::{encode_data_stream_msg, parse_data_stream_msg},
+};
+
+#[cfg(not(any(windows, target_os = "android")))]
 async fn drive(
     _ctx: OopzVoiceContext,
     ctl: tokio::sync::mpsc::UnboundedReceiver<crate::voice::Ctl>,

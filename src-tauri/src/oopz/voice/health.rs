@@ -21,7 +21,7 @@ fn check_health_gap(
     checked
 }
 
-pub(super) fn check_voice_health(
+pub(crate) fn check_voice_health(
     health: &mut Health,
     connected_at: Instant,
     now: Instant,
@@ -41,7 +41,7 @@ pub(super) fn check_voice_health(
     })
 }
 
-pub(super) fn on_agora_connection_state(
+pub(crate) fn on_agora_connection_state(
     health: &mut Health,
     state: i32,
     reason: i32,
@@ -78,7 +78,7 @@ pub(super) fn on_agora_connection_state(
     }
 }
 
-pub(super) fn on_wake(
+pub(crate) fn on_wake(
     health: &mut Health,
     connected_at: Instant,
     now: Instant,

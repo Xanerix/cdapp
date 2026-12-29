@@ -6,9 +6,11 @@ use tokio::sync::watch;
 
 #[cfg(test)]
 use crate::error::AppError;
+#[cfg(desktop)]
 use crate::voice::VoiceSession;
 
 mod account;
+#[cfg(desktop)]
 mod activity;
 mod dm;
 mod gateway;
@@ -16,21 +18,31 @@ mod guild;
 #[cfg(desktop)]
 mod hotkey;
 mod invite;
+#[cfg(desktop)]
 mod kook_channel;
+mod kook_login;
 mod message;
+#[cfg(desktop)]
 mod moderation;
+#[cfg(desktop)]
 mod oopz_channel;
 mod routing;
 mod session;
+#[cfg(desktop)]
 mod share;
+#[cfg(desktop)]
 mod sound;
 mod storage;
 #[cfg(test)]
 pub(crate) mod tests;
 mod upload;
+#[cfg(desktop)]
 mod voice;
 
+#[cfg(target_os = "android")]
+pub(crate) use crate::voice_commands::{stop_voice_for, wake_voice};
 pub(crate) use account::*;
+#[cfg(desktop)]
 pub use activity::*;
 pub use dm::*;
 pub use gateway::*;
@@ -38,21 +50,31 @@ pub use guild::*;
 #[cfg(desktop)]
 pub use hotkey::*;
 pub use invite::*;
+#[cfg(desktop)]
 pub use kook_channel::*;
+pub use kook_login::*;
 pub use message::*;
+#[cfg(desktop)]
 pub use moderation::*;
+#[cfg(desktop)]
 pub use oopz_channel::*;
 pub(crate) use routing::*;
 pub use session::*;
+#[cfg(desktop)]
 pub use share::*;
+#[cfg(desktop)]
 pub use sound::*;
 pub use storage::*;
 pub use upload::*;
+#[cfg(desktop)]
 pub use voice::*;
 
 #[derive(Default)]
 pub struct AppState {
     pub token: Option<String>,
+    pub(crate) kook_login_gen: u64,
+    #[cfg(desktop)]
+    pub(crate) kook_login_qr: Option<String>,
     pub session_id: Option<String>,
     pub gateway_stop: Option<watch::Sender<bool>>,
     pub gateway_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
@@ -70,6 +92,7 @@ pub struct AppState {
     pub active_platform: Option<crate::platform::Platform>,
 }
 
+#[cfg(desktop)]
 #[derive(Default)]
 pub struct VoiceSlot {
     pub session: Option<VoiceSession>,
@@ -94,6 +117,7 @@ pub struct VoiceSlot {
     pub test_generation: u64,
 }
 
+#[cfg(desktop)]
 impl VoiceSlot {
     #[must_use]
     pub fn from_prefs(p: &crate::audio::store::AudioPrefs) -> Self {
@@ -137,6 +161,7 @@ impl VoiceSlot {
     }
 }
 
+#[cfg(desktop)]
 impl VoiceSlot {
     #[must_use]
     pub(crate) fn current_platform(&self) -> Option<crate::platform::Platform> {
@@ -191,6 +216,7 @@ impl VoiceSlot {
     }
 }
 
+#[cfg(desktop)]
 #[derive(Default)]
 pub struct VoiceState(pub tokio::sync::Mutex<VoiceSlot>);
 
@@ -223,6 +249,7 @@ pub(crate) fn emit_session_expired(
     app.emit("session://expired", SessionExpired { platform, message })
 }
 
+#[cfg(desktop)]
 fn wake_voice_slot(slot: &VoiceSlot, platform: crate::platform::Platform) {
     if let Some(s) = slot.session.as_ref()
         && s.platform == platform
@@ -231,6 +258,7 @@ fn wake_voice_slot(slot: &VoiceSlot, platform: crate::platform::Platform) {
     }
 }
 
+#[cfg(desktop)]
 pub(crate) fn wake_voice(app: &AppHandle, platform: crate::platform::Platform) {
     use tauri::Manager;
     if let Ok(slot) = app.state::<VoiceState>().0.try_lock() {
@@ -238,6 +266,7 @@ pub(crate) fn wake_voice(app: &AppHandle, platform: crate::platform::Platform) {
     }
 }
 
+#[cfg(desktop)]
 pub(crate) fn stop_voice_for(app: &AppHandle, platform: Option<crate::platform::Platform>) {
     use tauri::Manager;
     let app = app.clone();
@@ -262,6 +291,7 @@ pub(crate) fn stop_voice_for(app: &AppHandle, platform: Option<crate::platform::
     });
 }
 
+#[cfg(desktop)]
 pub(crate) async fn stop_share(app: &AppHandle) {
     #[cfg(windows)]
     {

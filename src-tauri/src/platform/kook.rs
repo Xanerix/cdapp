@@ -3,6 +3,7 @@ mod profile;
 #[cfg(test)]
 mod profile_tests;
 
+#[cfg(desktop)]
 use std::path::PathBuf;
 #[cfg(windows)]
 use std::sync::Arc;
@@ -14,14 +15,14 @@ use tauri::AppHandle;
 use super::{
     AccountGuard, AccountGuardCheck, Asset, Channel, ChannelUnread, DmChat, DmPage, DmSent,
     EmojiSet, GatewayEvent, GuildAccess, GuildFolderEntry, GuildMutes, History, MemberPage,
-    MessageContext, MessageLocation, MuteKind, Platform, PlatformBackend, PreparedVoice, ReadyKind,
-    UploadProgress, UserProfile, VoiceStarter,
+    MessageContext, MessageLocation, MuteKind, Platform, PlatformBackend, ReadyKind,
+    UploadProgress, UserProfile,
 };
 #[cfg(windows)]
 use super::{PreparedShare, PreparedWatch};
 use crate::commands::{
     AppState, GatewayStatus, api_from, check, check_loaded, emit_session_expired, expire, lock,
-    note, stop_voice_for, token_of, wake_voice, with_api_mutex,
+    note, token_of, with_api_mutex,
 };
 use crate::error::{AppError, AppResult};
 use crate::kook::api::Api;
@@ -30,6 +31,9 @@ use crate::kook::model::id_str;
 #[cfg(windows)]
 use crate::share::signaling::Vendor;
 use crate::voice::{MicPrefs, Sink, VoiceSession};
+
+use super::{PreparedVoice, VoiceStarter};
+use crate::commands::{stop_voice_for, wake_voice};
 
 pub(super) struct KookBackend;
 
@@ -507,6 +511,7 @@ impl PlatformBackend for KookBackend {
                         if !set_session(&app, &token, generation, Some(session_id)) {
                             return;
                         }
+                        #[cfg(desktop)]
                         crate::activity::wake(&app);
                         if kind != ReadyKind::New {
                             wake_voice(&app, Platform::Kook);
@@ -544,6 +549,7 @@ impl PlatformBackend for KookBackend {
                             return;
                         }
                         stop_voice_for(&app, Some(Platform::Kook));
+                        #[cfg(desktop)]
                         crate::activity::wake(&app);
                         emit_session_expired(&app, Platform::Kook, message)
                     }
@@ -703,10 +709,12 @@ impl PlatformBackend for KookBackend {
         .await
     }
 
+    #[cfg(desktop)]
     fn system_sound_file(&self, name: &str) -> Option<PathBuf> {
         crate::audio::effect::system_file(name)
     }
 
+    #[cfg(desktop)]
     async fn item_sound_file(&self, item: u64) -> AppResult<Option<PathBuf>> {
         let api = Api::new(None)?;
         Ok(crate::kook::sound::item_sound(&api, item).await)

@@ -3,11 +3,16 @@ use std::sync::Mutex;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::super::{AppState, VoiceSlot, VoiceState, lock, reset, stop_share, sync_denoise_auth};
+use super::super::{AppState, lock, reset, sync_denoise_auth};
+#[cfg(desktop)]
+use super::super::{VoiceSlot, VoiceState, commit_kook_login, stop_share};
 use crate::error::{AppError, AppResult};
 use crate::kook::api::Api;
-use crate::kook::auth::{self, QrStatus};
+use crate::kook::auth;
+#[cfg(desktop)]
+use crate::kook::auth::QrStatus;
 use crate::platform::Platform;
+#[cfg(desktop)]
 use crate::voice::VoiceSession;
 
 #[derive(Debug, Serialize)]
@@ -48,8 +53,10 @@ pub(super) async fn restore_session(state: &Mutex<AppState>) -> AppResult<Restor
     }
 }
 
+#[cfg(desktop)]
 pub(super) async fn finish_qr_poll_with<F, Fut, S>(
     state: &Mutex<AppState>,
+    generation: u64,
     status: QrStatus,
     token: Option<String>,
     mut fetch_me: F,
@@ -67,12 +74,7 @@ where
                 Err(e @ AppError::Unauthorized(_)) => return Err(e),
                 Err(_) => fetch_me(token.clone()).await?,
             };
-            let mut s = lock(state)?;
-            save_token(&token)?;
-            s.token = Some(token);
-            s.gate.me = crate::kook::model::id_str(me.get("id"));
-            s.active_platform = Some(Platform::Kook);
-            sync_denoise_auth(&s);
+            commit_kook_login(state, generation, token, &me, save_token)?;
             Ok(QrStatus::Confirmed { me: Some(me) })
         }
         (QrStatus::Confirmed { .. }, None) => Err(AppError::Format("登录响应缺少凭据".into())),
@@ -80,10 +82,19 @@ where
     }
 }
 
+#[cfg(desktop)]
 pub(super) async fn login_qr_poll(content: String, state: &Mutex<AppState>) -> AppResult<QrStatus> {
+    let generation = {
+        let s = lock(state)?;
+        if s.kook_login_qr.as_deref() != Some(content.as_str()) {
+            return Err(AppError::Cancelled);
+        }
+        s.kook_login_gen
+    };
     let (status, token) = auth::qr_poll(&Api::new(None)?, &content).await?;
     finish_qr_poll_with(
         state,
+        generation,
         status,
         token,
         |tok| async move { Api::new(Some(tok))?.me().await },
@@ -92,6 +103,7 @@ pub(super) async fn login_qr_poll(content: String, state: &Mutex<AppState>) -> A
     .await
 }
 
+#[cfg(desktop)]
 pub(super) fn take_platform_voice_on_logout(
     slot: &mut VoiceSlot,
     platform: Platform,
@@ -116,6 +128,18 @@ pub(super) fn take_platform_voice_on_logout(
     }
 }
 
+#[cfg(mobile)]
+pub(super) async fn logout(app: tauri::AppHandle, state: &Mutex<AppState>) -> AppResult<()> {
+    let cleared = {
+        let mut s = lock(state)?;
+        reset(&mut s);
+        auth::clear_token()
+    };
+    crate::voice_commands::logout(&app, crate::platform::Platform::Kook).await;
+    cleared
+}
+
+#[cfg(desktop)]
 pub(super) async fn logout(
     app: tauri::AppHandle,
     state: &Mutex<AppState>,

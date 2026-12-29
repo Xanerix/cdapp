@@ -2,6 +2,7 @@ import { batch } from "solid-js";
 import { reconcile } from "solid-js/store";
 import { api, errorKind, type Platform, type Raw } from "../../lib/api";
 import { logUiAnomaly } from "../../lib/diag";
+import { mobileShell } from "../../lib/shell";
 import { parseFolders, type FolderDto } from "../../lib/guildFolders";
 import type { Channel, Guild } from "../types";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
@@ -119,6 +120,8 @@ export function openDm() {
 }
 
 function pickChannel(guild: Guild, platform: Platform): Channel | undefined {
+  // On phones the channel list is a screen of its own. Only open a chat on tap.
+  if (mobileShell) return undefined;
   let firstChat: Channel | undefined;
   let firstText: Channel | undefined;
   let lastHit: Channel | undefined;

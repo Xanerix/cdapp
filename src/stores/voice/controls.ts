@@ -1,5 +1,6 @@
 import { createEffect, createRoot } from "solid-js";
 import { api, errorText } from "../../lib/api";
+import { mobileShell } from "../../lib/shell";
 import { Effect, playEffect } from "../effects";
 import { onHotkey, registerHotkeyTarget } from "../hotkey";
 import { diag } from "./diag";
@@ -19,7 +20,9 @@ export async function setMuted(muted: boolean) {
     if (!muted && output.deafened) setOutput("deafened", false);
     return;
   }
-  setMic({ muted, busy: true, message: null, ...(muted ? { level: 0 } : {}) });
+  // Permission prompts can be denied or cancelled. Wait for the native event
+  // before showing an open microphone on the phone.
+  setMic({ ...(!mobileShell || muted ? { muted } : {}), busy: true, message: null, ...(muted ? { level: 0 } : {}) });
   try {
     await api.voiceSetMic(generation, muted);
     if (voice.generation === generation) playEffect(muted ? Effect.MIC_MUTE : Effect.MIC_UNMUTE);

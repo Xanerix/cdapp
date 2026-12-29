@@ -1,0 +1,15 @@
+{
+  "name": "cdapp-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "tsc --noEmit",
+    "test": "bun test ./tests",
+    "test:ui": "bun run build && python -B tests/smoke.py",
+    "tauri": "tauri",
+    "android": "tauri android build --debug --apk --target aarch64"
+  }
+}

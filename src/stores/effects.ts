@@ -1,5 +1,6 @@
 import { createStore } from "solid-js/store";
 import { api } from "../lib/api";
+import { mobileShell } from "../lib/shell";
 
 export const Effect = {
   USER_JOIN: 1,
@@ -31,11 +32,13 @@ export const EFFECT_LIST: { id: EffectId; name: string }[] = [
 ];
 
 export function playJoin(item?: number) {
+  if (mobileShell) return;
   if (item) void api.effectPlayItem(item).catch(() => {});
   else playEffect(Effect.USER_JOIN);
 }
 
 export function playEffect(id: EffectId) {
+  if (mobileShell) return;
   void api.effectPlay(id).catch(() => {});
 }
 

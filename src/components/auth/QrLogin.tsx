@@ -1,6 +1,6 @@
 import { Show, createEffect, createSignal, on, onCleanup } from "solid-js";
 import { renderSVG } from "uqr";
-import { api, errorText, type QrStatus } from "../../lib/api";
+import { errorText, qrLoginApi, type QrStatus } from "../../lib/api";
 import { loginKookComplete, session } from "../../stores/session";
 
 type KookStatus = QrStatus["status"] | "loading" | "failed";
@@ -21,7 +21,7 @@ const QR_HINT: Partial<Record<KookStatus, string>> = {
 const POLL_MS = 1000;
 const QR_TTL_MS = 300_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const cancelQr = (qr: string) => qr && api.loginQrCancel(qr).catch(() => {});
+const cancelQr = (qr: string) => qr && qrLoginApi.loginQrCancel(qr).catch(() => {});
 
 export default function QrLogin(p: {
   active: () => boolean;
@@ -57,7 +57,7 @@ export default function QrLogin(p: {
     setKookStatus("loading");
     let qr: string;
     try {
-      qr = await api.loginQrCode();
+      qr = await qrLoginApi.loginQrCode();
     } catch (e) {
       if (my === qrRun && mounted) {
         setKookStatus("failed");
@@ -80,7 +80,7 @@ export default function QrLogin(p: {
         return;
       }
       try {
-        const poll = await api.loginQrPoll(qr);
+        const poll = await qrLoginApi.loginQrPoll(qr);
         if (!mounted || my !== qrRun) return;
         const s = poll.status;
         if (s === "confirmed" && session.phase === "login") {

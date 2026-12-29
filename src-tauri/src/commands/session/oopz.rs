@@ -2,7 +2,10 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
 
-use super::super::{AppState, VoiceState, lock, stop_oopz_gateway, stop_share, sync_denoise_auth};
+use super::super::{AppState, lock, stop_oopz_gateway, sync_denoise_auth};
+#[cfg(desktop)]
+use super::super::{VoiceState, stop_share};
+#[cfg(desktop)]
 use super::kook::take_platform_voice_on_logout;
 use crate::error::{AppError, AppResult};
 use crate::oopz::api::{DEFAULT_HOST, OopzApi, OopzLoginResult, OopzProfile};
@@ -290,8 +293,9 @@ pub(super) fn set_active_platform(platform: Platform, state: &Mutex<AppState>) -
 pub(super) async fn logout(
     app: tauri::AppHandle,
     state: &Mutex<AppState>,
-    voice: &VoiceState,
+    #[cfg(desktop)] voice: &VoiceState,
 ) -> AppResult<()> {
+    #[cfg(desktop)]
     crate::activity::clear_platform(&app, Platform::Oopz).await;
     let (old, all_logged_out, cleared) = {
         let mut s = lock(state)?;
@@ -306,13 +310,21 @@ pub(super) async fn logout(
         sync_denoise_auth(&s);
         (old, s.token.is_none(), crate::oopz::auth::clear())
     };
+    #[cfg(desktop)]
     crate::activity::wake(&app);
+    #[cfg(desktop)]
     let old_voice = {
         let mut slot = voice.0.lock().await;
         take_platform_voice_on_logout(&mut slot, Platform::Oopz, all_logged_out)
     };
+    #[cfg(desktop)]
     if let Some(v) = old_voice {
         tokio::join!(stop_share(&app), v.leave());
+    }
+    #[cfg(mobile)]
+    {
+        let _ = all_logged_out;
+        crate::voice_commands::logout(&app, Platform::Oopz).await;
     }
     if let Some(session) = old
         && let Ok(api) = OopzApi::with_auth(

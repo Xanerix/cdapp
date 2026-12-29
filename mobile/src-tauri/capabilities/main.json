@@ -1,0 +1,15 @@
+{
+  "identifier": "mobile-main",
+  "description": "移动端主窗口",
+  "windows": [
+    "main"
+  ],
+  "platforms": [
+    "android"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "mobile-chat"
+  ]
+}

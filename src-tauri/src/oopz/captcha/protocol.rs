@@ -8,8 +8,8 @@ use crate::error::{AppError, AppResult};
 
 pub(super) const PROTOCOL: &str = "oopz-captcha";
 const APP_ID: &str = "193162446";
-const CALLBACK_HOST: &str = "void.oopz.vip";
-const ALLOWED_TENCENT_HOSTS: &[&str] = &[
+pub(super) const CALLBACK_HOST: &str = "void.oopz.vip";
+pub(super) const ALLOWED_TENCENT_HOSTS: &[&str] = &[
     "turing.captcha.qcloud.com",
     "turing.captcha.gtimg.com",
     "captcha.gtimg.com",
@@ -82,6 +82,7 @@ html, body {
 }
 "#;
 
+#[cfg(desktop)]
 pub(crate) fn protocol(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.register_uri_scheme_protocol(PROTOCOL, |ctx, request| {
         let uri = request.uri();
@@ -121,6 +122,7 @@ pub(super) fn serve_request(path: &str, dark: bool) -> tauri::http::Response<Vec
     }
 }
 
+#[cfg(desktop)]
 pub(super) fn is_dark_theme(app: &AppHandle, query: Option<&str>) -> bool {
     if let Some(q) = query
         && let Some((_, v)) = url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "theme")

@@ -5,12 +5,13 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{broadcast, mpsc};
 
 use super::OopzVoiceContext;
-use super::connect::{UidByAuid, exit_room, sync_mixer_prefs, voice_native};
+use super::connect::{UidByAuid, sync_mixer_prefs, voice_native};
 use super::ctl::should_exit_room;
 use super::health::check_voice_health;
 use super::lane::{VOICE_RETIRE_TIMEOUT, teardown_resources};
 use super::mic::{WinMicHooks, drive_mic_actions, mic_retry_due, sync_muted_prefs};
 use super::protocol::encode_data_stream_msg;
+use super::room::exit_room;
 use crate::audio::capture::{Capture, CaptureEvent};
 use crate::audio::mic::{MicAction, MicCtl};
 use crate::audio::mixer::{Mixer, Throttle};

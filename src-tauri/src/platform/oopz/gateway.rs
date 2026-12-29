@@ -5,8 +5,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::super::{GatewayEvent, Platform, ReadyKind};
 use crate::commands::{
     AppState, GatewayStatus, emit_session_expired, expire_oopz, lock, oopz_api_and_cache,
-    stop_voice_for, wake_voice,
 };
+use crate::commands::{stop_voice_for, wake_voice};
 use crate::error::AppResult;
 
 fn preload_official_stickers(
@@ -62,6 +62,7 @@ pub(super) fn start_gateway(app: AppHandle, state: &Mutex<AppState>) -> AppResul
                 if !current() {
                     return;
                 }
+                #[cfg(desktop)]
                 crate::activity::wake(&app);
                 preload_official_stickers(&ready_api, &ready_cache);
                 if kind != ReadyKind::New {
@@ -100,6 +101,7 @@ pub(super) fn start_gateway(app: AppHandle, state: &Mutex<AppState>) -> AppResul
                     return;
                 }
                 stop_voice_for(&app, Some(Platform::Oopz));
+                #[cfg(desktop)]
                 crate::activity::wake(&app);
                 emit_session_expired(&app, Platform::Oopz, message)
             }

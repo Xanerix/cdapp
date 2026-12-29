@@ -88,7 +88,10 @@ impl Health {
             if skew || mono > STALL_GAP {
                 out.gap = Some((mono, walled));
             }
-            if skew {
+            // Android's monotonic clock can pause with the screen off. The
+            // active voice service keeps the session alive; let actual ICE,
+            // signaling and media failures drive recovery on that platform.
+            if skew && !cfg!(target_os = "android") {
                 out.problem = Some(Problem::Slept);
                 return out;
             }

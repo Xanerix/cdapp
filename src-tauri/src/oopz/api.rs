@@ -43,10 +43,10 @@ use crate::error::{AppError, AppResult};
 #[cfg(test)]
 pub(crate) use self::cos::image_dimensions;
 pub(crate) use self::message::parse_official_stickers;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 pub(crate) use self::voice::parse_rtc_binding;
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RtcBinding {
     pub(crate) app_id: String,
@@ -88,7 +88,11 @@ fn shared_client() -> AppResult<reqwest::Client> {
     if let Some(client) = SHARED_HTTP.get() {
         return Ok(client.clone());
     }
-    let built = reqwest::Client::builder()
+    #[cfg(desktop)]
+    let builder = reqwest::Client::builder();
+    #[cfg(mobile)]
+    let builder = crate::native::http_client();
+    let built = builder
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;

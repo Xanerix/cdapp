@@ -35,10 +35,13 @@ pub async fn upload(
         })
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "file".into());
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err(AppError::Other("上传内容格式错误".into()));
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        #[cfg(mobile)]
+        tauri::ipc::InvokeBody::Json(data) => crate::native::decode_upload(data)?,
+        #[cfg(desktop)]
+        _ => return Err(AppError::Other("上传内容格式错误".into())),
     };
-    let bytes = bytes.clone();
     check_upload(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
     let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
     lock(&state)?.uploads.insert(id.clone(), cancel.clone());

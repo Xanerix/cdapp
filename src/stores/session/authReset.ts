@@ -5,6 +5,7 @@ import { clearActivityStatus } from "../activity";
 import { resetInviteModals } from "../inviteState";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
 import { loadShareAudio, resetShareAudio } from "../share";
+import { mobileShell } from "../../lib/shell";
 import { DM_VIEW, loadStageCollapsed, NONE, resetUi, setUi, ui } from "../ui";
 import { resetUserCard } from "../userCard";
 import { loadPeerVolumes, resetVoice, voice } from "../voice";
@@ -17,7 +18,7 @@ import { resetGateway, resetPlatformGateway, stopListeners } from "./gateway";
 import { resetHistory } from "./history";
 import { closeMembers, dropSubscription } from "./members";
 import { resetNav, selectGuild, syncActivePlatform } from "./nav";
-import { resetOutbox } from "./outbox";
+import { cancelUpload, fileBodies, resetOutbox } from "./outbox";
 import { DM_LIST0, dmKey, emptyGateways, session, setSession, st } from "./state";
 import { loadUnread, resetUnread } from "./unread";
 
@@ -52,6 +53,27 @@ function dropRecords<T>(src: Record<string, T>, drop: Set<string>): Record<strin
   return out;
 }
 
+// On a phone either account can be removed without closing the other workspace.
+// Keep only composition data for conversations still owned by that other account.
+function remainingComposer(keys: Set<string>) {
+  const targets = new Set([...keys].map(k => k.startsWith("dm:") ? k : "channel:" + k));
+  const staged = keepRecords(ui.staged, targets);
+  const bodies = new Set(Object.values(staged).flatMap(files => files.map(f => f.id)));
+  for (const [key, items] of Object.entries(session.outbox)) {
+    for (const item of items) {
+      if (!item.file) continue;
+      if (keys.has(key)) bodies.add(item.localId);
+      else if (item.status === "uploading") cancelUpload(key, item.localId);
+    }
+  }
+  for (const id of fileBodies.keys()) if (!bodies.has(id)) fileBodies.delete(id);
+  return {
+    staged,
+    drafts: keepRecords(ui.drafts, targets),
+    replies: keepRecords(ui.replies, targets),
+  };
+}
+
 export function expiredNotice(message: string, prefix = "登录已失效") {
   const trimmed = message.trim().replace(/^(?:KOOK\s*)?登录已失效[：:]\s*/, "");
   if (!trimmed || trimmed === "登录已失效" || trimmed === prefix) return prefix;
@@ -75,7 +97,7 @@ export function resetAllSessionStores(keepSettings = false) {
   resetFolderState();
   resetUi(keepSettings);
   resetVoice();
-  resetShareAudio();
+  if (!mobileShell) resetShareAudio();
   clearActivityStatus();
   setSession({
     loadFailed: false,
@@ -140,6 +162,7 @@ export function resetKook(
   );
   const oopzDms = session.dms.filter((c) => c.platform === "oopz");
   const keepKeys = new Set<string>([...oopzChanIds, ...oopzDms.map((c) => dmKey(c.code))]);
+  const composer = mobileShell ? remainingComposer(keepKeys) : null;
   const keptDmByUser: Record<string, string> = {};
   for (const [k, v] of Object.entries(session.dmByUser)) {
     if (k.startsWith("oopz:") && oopzDms.some((d) => d.code === v)) keptDmByUser[k] = v;
@@ -177,18 +200,21 @@ export function resetKook(
   resetPlatformGateway("kook");
   resetFolderState("kook");
   resetUi(keepSettings);
+  if (composer) setUi(composer);
   if (viewingOopz) setUi({ view: keptView, target: keptTarget });
   else if (oopzGuilds[0]) void selectGuild(oopzGuilds[0].id);
   if (voice.platform === "kook") {
     resetVoice();
-    resetShareAudio();
+    if (!mobileShell) resetShareAudio();
   }
   const oopzUid = session.oopz?.uid;
   if (oopzUid && (phase === "ready" || authRuntime.oopzEnteredAccount === st.oopzAccount)) {
     syncActivePlatform("oopz");
-    void loadPeerVolumes(oopzUid);
-    void loadShareAudio(oopzUid);
-    void loadStageCollapsed(oopzUid);
+    if (!mobileShell) {
+      void loadPeerVolumes(oopzUid);
+      void loadShareAudio(oopzUid);
+      void loadStageCollapsed(oopzUid);
+    }
     void loadUnread("oopz");
   }
 }
@@ -212,6 +238,14 @@ export function clearOopzData() {
   );
   const oopzDms = session.dms.filter((c) => c.platform === "oopz");
   const dropKeys = new Set<string>([...oopzChanIds, ...oopzDms.map((c) => dmKey(c.code))]);
+  if (mobileShell) {
+    const keep = new Set(session.dms.filter(c => c.platform !== "oopz").map(c => dmKey(c.code)));
+    for (const guild of session.guilds) {
+      if (guild.platform === "oopz") continue;
+      for (const group of guild.groups) for (const channel of group.channels) keep.add(channel.id);
+    }
+    setUi(remainingComposer(keep));
+  }
   if (oopzIds.size) {
     setSession("guilds", session.guilds.filter((g) => g.platform !== "oopz"));
     setSession(
@@ -266,8 +300,8 @@ export function clearOopzData() {
   }
   if (voice.platform === "oopz") {
     resetVoice();
-    resetShareAudio();
-    if (session.me) {
+    if (!mobileShell) resetShareAudio();
+    if (session.me && !mobileShell) {
       void loadPeerVolumes(session.me.id);
       void loadShareAudio(session.me.id);
       void loadStageCollapsed(session.me.id);

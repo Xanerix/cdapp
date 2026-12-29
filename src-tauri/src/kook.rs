@@ -1,13 +1,24 @@
 pub mod api;
+#[cfg(desktop)]
 pub mod auth;
+#[cfg(mobile)]
+pub(crate) mod auth {
+    pub(crate) use crate::native::{clear_token, load_token, save_token};
+}
+pub(crate) mod captcha;
+#[cfg(desktop)]
+pub(crate) mod captcha_window;
 pub mod emoji;
 pub mod emoji_cache;
 pub mod gate;
 pub mod gateway;
+#[cfg(desktop)]
 pub mod golive;
 pub mod model;
 pub mod perms;
+pub(crate) mod phone;
 pub mod saying;
+#[cfg(desktop)]
 pub mod sound;
 pub mod voice;
 

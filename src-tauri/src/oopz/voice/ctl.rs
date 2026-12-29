@@ -4,7 +4,7 @@ use crate::voice::{Ctl, EndReason, Outcome, Prefs, Sink, offline_ctl};
 
 pub(super) const EXIT_ROOM_TIMEOUT: Duration = Duration::from_secs(1);
 
-pub(super) async fn await_with_offline_ctl<F: std::future::Future>(
+pub(crate) async fn await_with_offline_ctl<F: std::future::Future>(
     fut: F,
     ctl: &mut tokio::sync::mpsc::UnboundedReceiver<Ctl>,
     sink: &Sink,
@@ -84,7 +84,7 @@ pub(super) async fn wait_for_join<E>(
     }
 }
 
-pub(super) fn should_exit_room(outcome: &Outcome) -> bool {
+pub(crate) fn should_exit_room(outcome: &Outcome) -> bool {
     !matches!(
         outcome,
         Outcome::End(

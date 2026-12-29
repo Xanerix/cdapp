@@ -1,24 +1,24 @@
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 use std::io::Read;
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 use base64::Engine as _;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 use base64::engine::general_purpose::STANDARD as B64;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 use flate2::read::ZlibDecoder;
 use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::OopzApi;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 use super::RtcBinding;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 use crate::error::AppError;
 use crate::error::AppResult;
 
 impl OopzApi {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "android"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn enter_channel(
         &self,
@@ -169,7 +169,7 @@ impl OopzApi {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 pub(crate) fn parse_rtc_binding(token: &str) -> AppResult<RtcBinding> {
     let encoded = token
         .strip_prefix("007")

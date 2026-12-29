@@ -127,13 +127,17 @@ export async function selectDm(code: string) {
 }
 
 export const dmOpens = new Map<string, Promise<string | null>>();
-export async function openDmWith(userId: string, platform: Platform = "kook"): Promise<string | null> {
+export async function openDmWith(
+  userId: string,
+  platform: Platform = "kook",
+  navigate: (code: string) => void | Promise<void> = selectDm,
+): Promise<string | null> {
   const me = platformMeId(platform);
   if (!userId || userId === me) return null;
   const ukey = dmUserKey(userId, platform);
   const known = session.dmByUser[ukey];
   if (known && dmOf(known)) {
-    await selectDm(known);
+    await navigate(known);
     return known;
   }
   const my = ++st.epoch;
@@ -155,7 +159,7 @@ export async function openDmWith(userId: string, platform: Platform = "kook"): P
   }
   const code = await p;
   if (!code || gen !== platformGen(platform) || my !== st.epoch) return code;
-  await selectDm(code);
+  await navigate(code);
   return code;
 }
 
