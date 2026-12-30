@@ -18,6 +18,7 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
+      product_name: ${{ steps.meta.outputs.product_name }}
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
@@ -146,6 +147,7 @@ jobs:
       - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRODUCT_NAME: ${{ needs.prepare.outputs.product_name }}
           TAG: ${{ needs.prepare.outputs.tag }}
           REPO: ${{ github.repository }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
@@ -162,7 +164,7 @@ jobs:
             --repo "$REPO"
             --draft
             --verify-tag
-            --title "cdapp $TAG"
+            --title "$PRODUCT_NAME $TAG"
             --notes-file "$TEMP_DIR/release-out/release-notes.md"
           )
           if [ "$PRERELEASE" = "true" ]; then

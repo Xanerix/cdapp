@@ -47,6 +47,7 @@ export function readCargoVersion(toml: string): string {
 }
 
 export function readProjectVersion(rootDir: string, tag?: string): {
+  productName: string;
   version: string;
   tag: string;
   prerelease: boolean;
@@ -54,12 +55,16 @@ export function readProjectVersion(rootDir: string, tag?: string): {
   const pkg = JSON.parse(readFileSync(join(rootDir, "package.json"), "utf8")) as { version?: string };
   const tauri = JSON.parse(
     readFileSync(join(rootDir, "src-tauri", "tauri.conf.json"), "utf8"),
-  ) as { version?: string };
+  ) as { productName?: string; version?: string };
   const cargoVersion = readCargoVersion(
     readFileSync(join(rootDir, "src-tauri", "Cargo.toml"), "utf8"),
   );
   const pkgVersion = (pkg.version ?? "").trim();
   const tauriVersion = (tauri.version ?? "").trim();
+  const productName = (tauri.productName ?? "").trim();
+  if (!productName) {
+    throw new Error("src-tauri/tauri.conf.json 缺少 productName");
+  }
 
   for (const [label, value] of [
     ["package.json", pkgVersion],
@@ -85,6 +90,7 @@ export function readProjectVersion(rootDir: string, tag?: string): {
     }
   }
   return {
+    productName,
     version: pkgVersion,
     tag: `v${pkgVersion}`,
     prerelease: pkgVersion.includes("-"),
@@ -251,6 +257,7 @@ function cmdPrepare(rootDir: string, flags: Record<string, string | boolean>) {
   const changelog = readFileSync(join(rootDir, "CHANGELOG.md"), "utf8");
   extractChangelogSection(changelog, info.version);
   writeGhFile("GITHUB_OUTPUT", {
+    product_name: info.productName,
     version: info.version,
     tag: info.tag,
     prerelease: info.prerelease ? "true" : "false",
@@ -330,7 +337,8 @@ function cmdStagePlatform(rootDir: string, flags: Record<string, string | boolea
   if (!existsSync(nsisDir)) {
     throw new Error(`未找到 NSIS 产物目录：${nsisDir}`);
   }
-  const prefix = `cdapp_${version}_`;
+  const { productName } = readProjectVersion(rootDir);
+  const prefix = `${productName}_${version}_`;
   const installers = readdirSync(nsisDir).filter(
     (name) => name.startsWith(prefix) && name.endsWith("-setup.exe"),
   );

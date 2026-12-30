@@ -42,10 +42,14 @@ describe("scripts/release", () => {
     try {
       mkdirSync(join(dir, "src-tauri"), { recursive: true });
       writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "0.2.0" }));
-      writeFileSync(join(dir, "src-tauri", "tauri.conf.json"), JSON.stringify({ version: "0.2.0" }));
+      writeFileSync(
+        join(dir, "src-tauri", "tauri.conf.json"),
+        JSON.stringify({ productName: "CD", version: "0.2.0" }),
+      );
       writeFileSync(join(dir, "src-tauri", "Cargo.toml"), '[package]\nname = "cdapp"\nversion = "0.2.0"\n');
 
       expect(readProjectVersion(dir, "v0.2.0")).toEqual({
+        productName: "CD",
         version: "0.2.0",
         tag: "v0.2.0",
         prerelease: false,
@@ -53,7 +57,10 @@ describe("scripts/release", () => {
       expect(() => readProjectVersion(dir, "v0.2.1")).toThrow("标签版本");
       expect(() => readProjectVersion(dir, "0.2.0")).toThrow("必须以 v 开头");
 
-      writeFileSync(join(dir, "src-tauri", "tauri.conf.json"), JSON.stringify({ version: "0.2.1" }));
+      writeFileSync(
+        join(dir, "src-tauri", "tauri.conf.json"),
+        JSON.stringify({ productName: "CD", version: "0.2.1" }),
+      );
       expect(() => readProjectVersion(dir)).toThrow("版本号不一致");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -114,7 +121,7 @@ describe("scripts/release", () => {
       entries: [
         {
           targets: ["windows-x86_64", "windows-x86_64-nsis"],
-          assetName: "cdapp_0.2.0_x64-setup.exe",
+          assetName: "CD_0.2.0_x64-setup.exe",
           signature: validSig,
         },
       ],
@@ -122,7 +129,7 @@ describe("scripts/release", () => {
 
     expect(latest.version).toBe("0.2.0");
     expect(latest.platforms["windows-x86_64"].url).toBe(
-      "https://github.com/peter2500zz/cdapp/releases/download/v0.2.0/cdapp_0.2.0_x64-setup.exe",
+      "https://github.com/peter2500zz/cdapp/releases/download/v0.2.0/CD_0.2.0_x64-setup.exe",
     );
     expect(latest.platforms["windows-x86_64-nsis"].signature).toBe(validSig);
   });
@@ -130,6 +137,7 @@ describe("scripts/release", () => {
   test("当前仓库三端版本与 CHANGELOG.md 保持对齐", () => {
     const root = join(import.meta.dir, "..", "..");
     const info = readProjectVersion(root);
+    expect(info.productName).toBe("CD");
     const md = readFileSync(join(root, "CHANGELOG.md"), "utf8");
     const notes = extractChangelogSection(md, info.version);
     expect(parseReleaseNotes(notes).length).toBeGreaterThan(0);

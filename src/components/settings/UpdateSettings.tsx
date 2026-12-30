@@ -30,7 +30,7 @@ export default function UpdateSettings() {
         <img class="upd-icon" src="/icon.svg" alt="" width={44} height={44} draggable={false} />
         <div class="st-profile-text">
           <div class="st-upd-head">
-            <span class="st-profile-name">cdapp</span>
+            <span class="st-profile-name">CD</span>
             <Show when={statusTag()}>
               {(tag) => <span class={`st-upd-tag ${tag().kind}`}>{tag().text}</span>}
             </Show>

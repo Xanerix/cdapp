@@ -39,7 +39,7 @@ pub fn switch(target: Option<&Path>) -> AppResult<()> {
         Some(t) => {
             let t = fs::canonicalize(t)?;
             if !t.join(MARKER).is_file() {
-                return Err(AppError::Other("所选文件夹不是 cdapp 数据目录".into()));
+                return Err(AppError::Other("所选文件夹不是 CD 数据目录".into()));
             }
             as_custom(s, &t).map(Path::to_path_buf)
         }

@@ -118,8 +118,11 @@ pub fn run() {
                 let fixed = dir.join("fixed");
                 storage::init(&fixed, &dir.join("data"), &fixed);
             } else {
+                let config = app.path().app_config_dir()?;
                 let data = app.path().app_data_dir()?;
-                storage::init(&app.path().app_config_dir()?, &data, &data);
+                // TEMPORARY (0.1.0): remove in next revision along with storage/legacy_id.rs
+                storage::migrate_legacy_identifier(&config, &data);
+                storage::init(&config, &data, &data);
             }
             theme::init(app.handle());
             diag::env::log_startup_env(app.handle(), has_cli_dir);

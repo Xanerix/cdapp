@@ -180,7 +180,7 @@ export function micText(): string {
 
 export function micHint(): string | null {
   switch (mic.status) {
-    case "denied": return "请在系统设置的隐私与安全性中允许 cdapp 使用麦克风，然后点击重试";
+    case "denied": return "请在系统设置的隐私与安全性中允许 CD 使用麦克风，然后点击重试";
     case "no_device": return "请连接麦克风后点击重试";
     case "device_lost": return mic.message ?? "麦克风已断开";
     case "error": return mic.message;

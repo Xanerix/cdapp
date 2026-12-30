@@ -6,7 +6,7 @@ export default function StorageProblem() {
   const title = () => {
     switch (info().status) {
       case "missing": return "找不到数据文件夹";
-      case "locked": return "cdapp 已在运行";
+      case "locked": return "CD 已在运行";
       default: return "数据文件夹无法写入";
     }
   };

@@ -9,6 +9,7 @@ use crate::error::{AppError, AppResult};
 
 mod account;
 mod init;
+mod legacy_id;
 mod migrate;
 mod rail;
 mod raw;
@@ -16,6 +17,7 @@ mod raw;
 mod tests;
 
 pub use self::account::{account_get, account_set};
+pub use self::legacy_id::migrate_legacy_identifier;
 pub use self::migrate::{relocate, switch};
 pub use self::rail::{rail_order_get, rail_order_set};
 pub use self::raw::{json_bytes, remove_raw, write, write_raw};

@@ -112,7 +112,7 @@ export default function Login() {
 
   return (
     <main class="login-stage">
-      <section class="hub-card" aria-label="登录 cdapp">
+      <section class="hub-card" aria-label="登录 CD">
         <Show
           when={view() === "overview"}
           fallback={

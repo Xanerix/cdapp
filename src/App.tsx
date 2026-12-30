@@ -121,7 +121,7 @@ export default function App() {
         <div class="titlebar">
           <Show when={!(storage.info && storage.info.status !== "ready") && !bootingScreen()}>
             <img src="/icon.svg" alt="" width={20} height={20} draggable={false} />
-            <span>cdapp</span>
+            <span>CD</span>
           </Show>
         </div>
       </Show>
