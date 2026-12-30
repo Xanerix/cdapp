@@ -2,10 +2,39 @@
 #include "window_capture.h"
 #include "share_bridge.h"
 
-#include <sdkddkver.h>
+namespace window_capture {
 
-#if defined(NTDDI_WIN11_GE) && __has_include(<winrt/Windows.Graphics.Capture.h>)
-#include <windows.h>
+Source::Source(int32_t kind, uint64_t id, uint32_t pid) {
+    if (!id) return;
+    if (kind == SHARE_SOURCE_WINDOW) {
+        window = reinterpret_cast<HWND>(id);
+        owner = pid;
+        if (!owner) GetWindowThreadProcessId(window, &owner);
+    } else if (kind == SHARE_SOURCE_SCREEN) {
+        monitor = reinterpret_cast<HMONITOR>(id);
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof info;
+        if (GetMonitorInfoW(monitor, &info)) wcscpy_s(device, info.szDevice);
+    }
+}
+
+bool Source::monitor_info(MONITORINFOEXW& info) const {
+    info.cbSize = sizeof info;
+    return monitor && device[0] && GetMonitorInfoW(monitor, &info) && wcscmp(device, info.szDevice) == 0;
+}
+
+bool Source::valid() const {
+    if (window) {
+        DWORD pid = 0;
+        return owner && GetWindowThreadProcessId(window, &pid) && pid == owner;
+    }
+    MONITORINFOEXW info{};
+    return monitor_info(info);
+}
+
+}
+
+#ifdef CDAPP_HAS_WGC
 #include <roapi.h>
 #include <d3d11.h>
 #include <windows.graphics.capture.interop.h>
@@ -33,13 +62,21 @@ using Access = ::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceA
 constexpr auto format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 constexpr int buffers = 3;
 
-void set_interval(IGraphicsCaptureSession5 const& session, int fps) {
-    session.MinUpdateInterval(winrt::Windows::Foundation::TimeSpan{10'000'000 / (3LL * fps)});
+void set_interval(GraphicsCaptureSession const& session, int fps) {
+#if defined(NTDDI_WIN11_GE)
+    try {
+        if (auto pace = session.try_as<IGraphicsCaptureSession5>())
+            pace.MinUpdateInterval(winrt::Windows::Foundation::TimeSpan{10'000'000 / (3LL * fps)});
+    } catch (hresult_error const&) {
+    }
+#else
+    (void)session;
+    (void)fps;
+#endif
 }
 
 struct Session::Capture {
-    HWND window;
-    DWORD owner;
+    Source target;
     uint32_t track;
     SendTexture send;
     WindowEvent event;
@@ -50,19 +87,14 @@ struct Session::Capture {
     std::thread worker;
     bool active = false;
 
-    Capture(HWND hwnd, DWORD pid, uint32_t id, int fps, SendTexture output, WindowEvent notify)
-        : window(hwnd), owner(pid), track(id), send(output), event(notify), rate(fps) {}
+    Capture(const Source& source, uint32_t id, int fps, SendTexture output, WindowEvent notify)
+        : target(source), track(id), send(output), event(notify), rate(fps) {}
 
     ~Capture() {
         if (worker.joinable()) {
             SetEvent(cancelled.get());
             worker.join();
         }
-    }
-
-    bool valid() const {
-        DWORD pid = 0;
-        return GetWindowThreadProcessId(window, &pid) && owner == pid;
     }
 
     bool wait(steady_clock::time_point until, HANDLE wake = nullptr) const {
@@ -78,12 +110,15 @@ struct Session::Capture {
     }
 
     void run() {
-        if (!valid() || IsIconic(window) || !GraphicsCaptureSession::IsSupported()) return;
+        if (!target.valid() || (target.window && IsIconic(target.window)) || !GraphicsCaptureSession::IsSupported()) return;
         auto factory = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         GraphicsCaptureItem item{nullptr};
-        check_hresult(factory->CreateForWindow(window, guid_of<GraphicsCaptureItem>(), put_abi(item)));
+        if (target.window)
+            check_hresult(factory->CreateForWindow(target.window, guid_of<GraphicsCaptureItem>(), put_abi(item)));
+        else
+            check_hresult(factory->CreateForMonitor(target.monitor, guid_of<GraphicsCaptureItem>(), put_abi(item)));
         auto size = item.Size();
-        if (size.Width < 2 || size.Height < 2 || !valid()) return;
+        if (size.Width < 2 || size.Height < 2 || !target.valid()) return;
         com_ptr<ID3D11Device> device;
         com_ptr<ID3D11DeviceContext> context;
         check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -93,7 +128,6 @@ struct Session::Capture {
         auto dx = inspectable.as<Direct3D11::IDirect3DDevice>();
         Direct3D11CaptureFramePool pool{nullptr};
         GraphicsCaptureSession session{nullptr};
-        IGraphicsCaptureSession5 pace{nullptr};
         int fps = rate.load();
         auto closed = std::make_shared<std::atomic<bool>>(false);
         auto wake = std::make_shared<handle>(CreateEventW(nullptr, FALSE, FALSE, nullptr));
@@ -101,8 +135,7 @@ struct Session::Capture {
         auto start_capture = [&] {
             pool = Direct3D11CaptureFramePool::CreateFreeThreaded(dx, format, buffers, size);
             session = pool.CreateCaptureSession(item);
-            pace = session.as<IGraphicsCaptureSession5>();
-            set_interval(pace, fps);
+            set_interval(session, fps);
             pool.FrameArrived([wake](auto const&, auto const&) { SetEvent(wake->get()); });
             session.StartCapture();
         };
@@ -118,11 +151,11 @@ struct Session::Capture {
         std::array<com_ptr<ID3D11Texture2D>, buffers> images{};
         unsigned slot = 0;
         while (wait(next)) {
-            if (closed->load() || !valid()) {
+            if (closed->load() || !target.valid()) {
                 if (active) event(SHARE_EV_SOURCE_GONE, 0, 0, 0, 0);
                 break;
             }
-            bool hidden = IsIconic(window) != 0;
+            bool hidden = target.window && IsIconic(target.window);
             if (hidden != paused) {
                 paused = hidden;
                 images = {};
@@ -135,7 +168,7 @@ struct Session::Capture {
             const auto requested = rate.load();
             if (fps != requested) {
                 fps = requested;
-                set_interval(pace, fps);
+                set_interval(session, fps);
             }
             const auto now = steady_clock::now();
             const auto step = nanoseconds(1'000'000'000 / fps);
@@ -227,11 +260,10 @@ struct Session::Capture {
     }
 };
 
-bool Session::start(uint64_t source, uint32_t owner, uint32_t track, int fps, SendTexture send, WindowEvent event) {
-    HWND window = reinterpret_cast<HWND>(source);
-    if (current || !owner || fps <= 0 || fps > 120) return false;
+bool Session::start(const Source& source, uint32_t track, int fps, SendTexture send, WindowEvent event) {
+    if (current || !source.valid() || fps <= 0 || fps > 120) return false;
     try {
-        auto capture = std::make_unique<Capture>(window, owner, track, fps, send, event);
+        auto capture = std::make_unique<Capture>(source, track, fps, send, event);
         if (!capture->timer || !capture->cancelled) return false;
         auto ready = capture->ready.get_future();
         capture->worker = std::thread(&Capture::execute, capture.get());
@@ -252,7 +284,7 @@ void Session::set_rate(int fps) {
 namespace window_capture {
 
 struct Session::Capture {};
-bool Session::start(uint64_t, uint32_t, uint32_t, int, SendTexture, WindowEvent) { return false; }
+bool Session::start(const Source&, uint32_t, int, SendTexture, WindowEvent) { return false; }
 void Session::set_rate(int) {}
 
 }

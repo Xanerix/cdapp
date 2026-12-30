@@ -1,9 +1,8 @@
 #define NOMINMAX
 #include "volc_internal.h"
 #include "window_capture.h"
-#include <sdkddkver.h>
 
-#if defined(NTDDI_WIN11_GE) && __has_include(<winrt/Windows.Graphics.Capture.h>)
+#ifdef CDAPP_HAS_WGC
 #include "window_i420.h"
 #include <atomic>
 #include <chrono>
@@ -12,6 +11,9 @@
 #include <timeapi.h>
 
 using namespace bytertc;
+
+static_assert(static_cast<int>(kScreenCaptureSourceTypeWindow) == SHARE_SOURCE_WINDOW);
+static_assert(static_cast<int>(kScreenCaptureSourceTypeScreen) == SHARE_SOURCE_SCREEN);
 
 namespace {
 
@@ -31,7 +33,7 @@ void emit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d =
 
 window_capture::Session g_capture;
 
-#if defined(NTDDI_WIN11_GE) && __has_include(<winrt/Windows.Graphics.Capture.h>)
+#ifdef CDAPP_HAS_WGC
 window_capture::I420Converter g_converter;
 std::atomic<uint32_t> g_size{};
 
@@ -44,7 +46,7 @@ int release_pixels(VideoFrameBuilder* frame) {
     return 0;
 }
 
-window_capture::Delivery send_window(void* image, int width, int height, uint32_t) {
+window_capture::Delivery send_texture(void* image, int width, int height, uint32_t) {
     using window_capture::Delivery;
     using namespace std::chrono;
     const auto stamp = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
@@ -74,25 +76,24 @@ window_capture::Delivery send_window(void* image, int width, int height, uint32_
     return Delivery::Failed;
 }
 
-bool custom_window(const volc_live* live) {
+bool start_external(const volc_live* live, const window_capture::Source& source) {
     auto* engine = volc_internal::g_video;
     if (engine->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeExternal) != 0) return false;
     output_size(live->width, live->height);
-    if (g_capture.start(live->source_id, live->window_owner, 0, live->frame_rate, send_window, emit))
-        return true;
+    if (g_capture.start(source, 0, live->frame_rate, send_texture, emit)) return true;
     g_converter = {};
     engine->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeInternal);
     return false;
 }
 
-void stop_window() {
+void stop_external() {
     g_capture.stop();
     g_converter = {};
     volc_internal::g_video->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeInternal);
 }
 #else
-bool custom_window(const volc_live*) { return false; }
-void stop_window() {}
+bool start_external(const volc_live*, const window_capture::Source&) { return false; }
+void stop_external() {}
 void output_size(int, int) {}
 #endif
 
@@ -221,7 +222,7 @@ IRTCVideoEventHandler* video_handler() { return &g_video_handler; }
 void teardown() {
     unhook_windows();
     const bool custom = g_capture.active();
-    if (custom) stop_window();
+    if (custom) stop_external();
     end_own();
     if (g_room) {
         if (g_published) g_room->unpublishScreen(g_media);
@@ -251,9 +252,14 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, shar
                                    int32_t* sdk_rc) {
     int32_t rc = SHARE_ERR_NOT_STARTED;
     int32_t raw = 0;
+    const window_capture::Source source(live->source_kind, live->source_id, live->window_owner);
     auto f = [&] {
         if (volc_internal::g_room) {
             rc = SHARE_ERR_STATE;
+            return;
+        }
+        if (!source.valid()) {
+            rc = SHARE_ERR_SOURCE;
             return;
         }
         volc_internal::close_preview();
@@ -309,21 +315,19 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, shar
         } else {
             g_media = kMediaStreamTypeVideo;
         }
+        if (start_external(live, source)) {
+            emit(SHARE_EV_CAPTURE_MODE, 1);
+            rc = SHARE_OK;
+            return;
+        }
+        if (!source.valid()) {
+            volc_internal::teardown();
+            rc = SHARE_ERR_SOURCE;
+            return;
+        }
         ScreenCaptureSourceInfo src;
         src.type = static_cast<ScreenCaptureSourceType>(live->source_kind);
         src.source_id = reinterpret_cast<view_t>(live->source_id);
-        if (src.type == kScreenCaptureSourceTypeWindow && live->window_owner) {
-            if (custom_window(live)) {
-                rc = SHARE_OK;
-                return;
-            }
-            DWORD pid = 0;
-            if (!GetWindowThreadProcessId(reinterpret_cast<HWND>(src.source_id), &pid) || pid != live->window_owner) {
-                volc_internal::teardown();
-                rc = SHARE_ERR_SOURCE;
-                return;
-            }
-        }
         ScreenCaptureParameters p;
         p.capture_mouse_cursor = kMouseCursorCaptureStateOn;
         p.highlight_config.enable_highlight = true;
@@ -334,7 +338,8 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, shar
             rc = SHARE_ERR_CAPTURE;
             return;
         }
-        hook_windows(src.type == kScreenCaptureSourceTypeWindow ? reinterpret_cast<HWND>(src.source_id) : nullptr);
+        emit(SHARE_EV_CAPTURE_MODE, 0);
+        hook_windows(source.window);
         rc = SHARE_OK;
     };
     volc_internal::on_sdk(f);

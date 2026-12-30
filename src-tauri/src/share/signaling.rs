@@ -141,10 +141,6 @@ pub trait ShareSignaling: Send + Sync + 'static {
         ViewerProtocol::RtcPeers
     }
 
-    fn custom_window_track(&self) -> bool {
-        false
-    }
-
     fn audience_limit(&self, _channel_id: &str, _user_id: &str) -> u32 {
         0
     }

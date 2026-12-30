@@ -259,7 +259,7 @@ async fn on_event(
             state: VIDEO_FAILED,
             error,
         }) => return Err(AppError::Other(format!("屏幕采集已停止：{error}"))),
-        Some(Event::SourceGone) => return Err(AppError::Other("共享的窗口已关闭".into())),
+        Some(Event::SourceGone) => return Err(req.source_gone()),
         Some(Event::Paused(paused)) => {
             if let Err(e) = push.call(move |l| l.pause(paused)).await {
                 log::warn!("切换屏幕共享暂停状态失败：{e}");

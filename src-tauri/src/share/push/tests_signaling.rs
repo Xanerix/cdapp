@@ -215,6 +215,14 @@ fn sample_request() -> Request {
     }
 }
 
+#[test]
+fn stopped_capture_reports_the_selected_source() {
+    let mut req = sample_request();
+    assert_eq!(req.source_gone().to_string(), "共享的显示器已断开");
+    req.source_kind = SourceKind::Window;
+    assert_eq!(req.source_gone().to_string(), "共享的窗口已关闭");
+}
+
 #[tokio::test]
 async fn mock_signaling_drives_push_update_refresh_and_stop() {
     let sig = Arc::new(MockSignaling::default());

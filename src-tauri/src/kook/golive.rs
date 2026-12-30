@@ -229,10 +229,6 @@ impl Api {
 
 #[async_trait::async_trait]
 impl ShareSignaling for Api {
-    fn custom_window_track(&self) -> bool {
-        true
-    }
-
     async fn start_live(
         &self,
         channel_id: &str,
