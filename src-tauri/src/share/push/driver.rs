@@ -185,11 +185,6 @@ pub(super) async fn begin(
     push.size = fit::tier_box(req.tier.resolution);
     let (tx, mut events) = mpsc::unbounded_channel();
     let (r, kbps, (width, height)) = (req.clone(), fit::kbps(got.encoding.max_bitrate), push.size);
-    let window_owner = if signaling.custom_window_track() {
-        req.source_pid
-    } else {
-        0
-    };
     let live = super::super::start::native(move || {
         Live::start(
             vendor,
@@ -205,7 +200,7 @@ pub(super) async fn begin(
                 frame_rate: r.tier.frame_rate,
                 max_kbps: kbps,
                 audio: r.audio,
-                window_owner,
+                window_owner: r.source_pid,
             },
             tx,
         )
@@ -235,7 +230,7 @@ pub(super) async fn begin(
                 Some(Event::VideoState { state: VIDEO_FAILED, error }) => {
                     return Err(AppError::Other(format!("屏幕采集失败：{error}")));
                 }
-                Some(Event::SourceGone) => return Err(AppError::Other("共享的窗口已关闭".into())),
+                Some(Event::SourceGone) => return Err(req.source_gone()),
                 Some(Event::Paused(value)) => paused = value,
                 Some(ev) => {
                     if let Some(kept) = keep_early_event(ev) {

@@ -75,6 +75,8 @@ fn maps_events() {
     assert_eq!(event(8, 0, 0, 0, 0), Some(Event::SourceGone));
     assert_eq!(event(9, 1, 0, 0, 0), Some(Event::Paused(true)));
     assert_eq!(event(9, 0, 0, 0, 0), Some(Event::Paused(false)));
+    assert_eq!(event(10, 0, 0, 0, 0), None);
+    assert_eq!(event(10, 1, 0, 0, 0), None);
     assert_eq!(event(99, 0, 0, 0, 0), None);
 }
 

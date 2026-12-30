@@ -67,6 +67,15 @@ pub(super) fn event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<Event> 
         7 => Event::VideoState { state: a, error: b },
         8 => Event::SourceGone,
         9 => Event::Paused(a != 0),
+        10 => {
+            let mode = if a == 1 {
+                "Windows Graphics Capture"
+            } else {
+                "厂商 SDK"
+            };
+            log::info!("屏幕共享采集方式：{mode}");
+            return None;
+        }
         _ => return None,
     })
 }
