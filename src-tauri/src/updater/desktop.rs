@@ -1,38 +1,73 @@
 use std::time::Duration;
 
 use tauri::{AppHandle, Runtime};
-use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
+use tauri_plugin_updater::{Error as UpdaterError, Update, Updater, UpdaterExt};
+use url::Url;
 
+#[cfg(debug_assertions)]
+use super::channel::parse_endpoint_list;
+use super::channel::{UpdateChannel, source_label};
 use super::{UpdateInfo, UpdateProgress, format_date, release_url};
 use crate::error::{AppError, AppResult};
 
-const CHECK_TIMEOUT: Duration = Duration::from_secs(12);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub struct PendingUpdate(Box<Update>);
+pub struct PendingUpdate {
+    update: Box<Update>,
+    source_index: usize,
+    endpoints: Vec<Url>,
+}
 
-#[cfg(debug_assertions)]
-fn apply_debug_overrides(
-    mut builder: tauri_plugin_updater::UpdaterBuilder,
-) -> Result<tauri_plugin_updater::UpdaterBuilder, UpdaterError> {
-    if let Ok(raw) = std::env::var("CDAPP_UPDATE_ENDPOINTS") {
-        let urls: Vec<url::Url> = raw
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(url::Url::parse)
-            .collect::<Result<Vec<_>, _>>()?;
-        if !urls.is_empty() {
-            builder = builder.endpoints(urls)?;
+fn resolve_endpoints(channel: UpdateChannel) -> AppResult<Vec<Url>> {
+    #[cfg(debug_assertions)]
+    {
+        let env_key = match channel {
+            UpdateChannel::Stable => "CDAPP_UPDATE_ENDPOINTS",
+            UpdateChannel::Nightly => "CDAPP_UPDATE_NIGHTLY_ENDPOINTS",
+        };
+        if let Ok(raw) = std::env::var(env_key) {
+            let urls = parse_endpoint_list(&raw).map_err(|e| {
+                log::warn!("更新源调试配置无效（{env_key}）：{e}");
+                AppError::Other("检查更新失败".into())
+            })?;
+            if !urls.is_empty() {
+                return Ok(urls);
+            }
         }
     }
-    if let Ok(pubkey) = std::env::var("CDAPP_UPDATE_PUBKEY") {
+    channel
+        .default_endpoints()
+        .iter()
+        .map(|s| Url::parse(s))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| {
+            log::warn!("内置更新源地址无效：{e}");
+            AppError::Other("检查更新失败".into())
+        })
+}
+
+fn build_updater<R: Runtime>(
+    app: &AppHandle<R>,
+    endpoint: Url,
+    timeout: Duration,
+) -> Result<Updater, UpdaterError> {
+    let builder = app
+        .updater_builder()
+        .timeout(timeout)
+        .endpoints(vec![endpoint])?;
+    #[cfg(debug_assertions)]
+    let builder = if let Ok(pubkey) = std::env::var("CDAPP_UPDATE_PUBKEY") {
         let trimmed = pubkey.trim();
-        if !trimmed.is_empty() {
-            builder = builder.pubkey(trimmed.to_owned());
+        if trimmed.is_empty() {
+            builder
+        } else {
+            builder.pubkey(trimmed.to_owned())
         }
-    }
-    Ok(builder)
+    } else {
+        builder
+    };
+    builder.build()
 }
 
 fn map_check_error(err: &UpdaterError) -> AppError {
@@ -72,7 +107,7 @@ fn map_install_error(err: &UpdaterError) -> AppError {
     }
 }
 
-fn into_info(update: &Update) -> UpdateInfo {
+fn into_info(update: &Update, channel: UpdateChannel) -> UpdateInfo {
     let pub_date = update.date.map(|d| {
         let month = u8::from(d.month());
         format_date(d.year(), month, d.day())
@@ -82,52 +117,118 @@ fn into_info(update: &Update) -> UpdateInfo {
         version: update.version.clone(),
         notes: update.body.clone().unwrap_or_default().trim().to_owned(),
         pub_date,
-        release_url: release_url(&update.version),
+        release_url: release_url(channel, &update.version),
     }
 }
 
 pub async fn check<R: Runtime>(
     app: &AppHandle<R>,
+    channel: UpdateChannel,
 ) -> AppResult<Option<(UpdateInfo, PendingUpdate)>> {
-    let builder = app.updater_builder().timeout(CHECK_TIMEOUT);
-    #[cfg(debug_assertions)]
-    let builder = apply_debug_overrides(builder).map_err(|e| {
-        log::warn!("更新器配置失败：{e}");
-        map_check_error(&e)
-    })?;
-    let updater = builder.build().map_err(|e| {
-        log::warn!("创建更新器失败：{e}");
-        map_check_error(&e)
-    })?;
-    match updater.check().await {
-        Ok(Some(update)) => {
-            let info = into_info(&update);
-            log::info!("检测到新版本：{} -> {}", info.current_version, info.version);
-            Ok(Some((info, PendingUpdate(Box::new(update)))))
-        }
-        Ok(None) => Ok(None),
-        Err(UpdaterError::TargetNotFound(_) | UpdaterError::TargetsNotFound(_)) => {
-            log::info!("当前平台暂无对应更新包");
-            Ok(None)
-        }
-        Err(e) => {
-            log::warn!("检查更新失败：{e}");
-            Err(map_check_error(&e))
+    let endpoints = resolve_endpoints(channel)?;
+    let mut last_error: Option<UpdaterError> = None;
+
+    for (idx, endpoint) in endpoints.iter().enumerate() {
+        let label = source_label(endpoint);
+        let updater = match build_updater(app, endpoint.clone(), CHECK_TIMEOUT) {
+            Ok(u) => u,
+            Err(e) => {
+                log::warn!(
+                    "创建更新器失败（{}，{}，{}）：{e}",
+                    label,
+                    channel.label(),
+                    endpoint
+                );
+                last_error = Some(e);
+                continue;
+            }
+        };
+
+        match updater.check().await {
+            Ok(Some(update)) => {
+                let info = into_info(&update, channel);
+                if idx > 0 {
+                    log::info!(
+                        "已通过备用源（{}）检测到新版本（{}）：{} -> {}",
+                        label,
+                        channel.label(),
+                        info.current_version,
+                        info.version
+                    );
+                } else {
+                    log::info!(
+                        "通过{}检测到新版本（{}）：{} -> {}",
+                        label,
+                        channel.label(),
+                        info.current_version,
+                        info.version
+                    );
+                }
+                return Ok(Some((
+                    info,
+                    PendingUpdate {
+                        update: Box::new(update),
+                        source_index: idx,
+                        endpoints,
+                    },
+                )));
+            }
+            Ok(None) => {
+                if idx > 0 {
+                    log::info!(
+                        "已通过备用源（{}）确认当前已是最新版本（{}）",
+                        label,
+                        channel.label()
+                    );
+                }
+                return Ok(None);
+            }
+            Err(UpdaterError::TargetNotFound(_) | UpdaterError::TargetsNotFound(_)) => {
+                log::info!("当前平台暂无对应更新包（{}，{}）", label, channel.label());
+                return Ok(None);
+            }
+            Err(e) => {
+                if idx + 1 < endpoints.len() {
+                    log::warn!(
+                        "{}检查更新失败（{}，{}），静默回退下一源：{e}",
+                        label,
+                        channel.label(),
+                        endpoint
+                    );
+                } else {
+                    log::warn!(
+                        "{}检查更新失败（{}，{}）：{e}",
+                        label,
+                        channel.label(),
+                        endpoint
+                    );
+                }
+                last_error = Some(e);
+            }
         }
     }
+
+    log::warn!(
+        "全部更新源检查失败（{}，共尝试 {} 个源）",
+        channel.label(),
+        endpoints.len()
+    );
+    Err(last_error
+        .as_ref()
+        .map_or_else(|| AppError::Other("检查更新失败".into()), map_check_error))
 }
 
-pub async fn download<F>(pending: &PendingUpdate, on_progress: F) -> AppResult<Vec<u8>>
+async fn download_single<F>(source: &Update, on_progress: &F) -> Result<Vec<u8>, UpdaterError>
 where
     F: Fn(&UpdateProgress),
 {
-    let mut update = (*pending.0).clone();
+    let mut update = source.clone();
     update.timeout = Some(DOWNLOAD_TIMEOUT);
     let mut downloaded: u64 = 0;
     let mut last_percent: Option<u8> = None;
     let mut sent_any = false;
 
-    let bytes = update
+    update
         .download(
             |chunk_len, total| {
                 downloaded = downloaded.saturating_add(chunk_len as u64);
@@ -146,19 +247,91 @@ where
             },
         )
         .await
-        .map_err(|e| {
-            log::warn!("下载或校验更新失败：{e}");
-            map_download_error(&e)
-        })?;
-    Ok(bytes)
+}
+
+pub async fn download<R: Runtime, F>(
+    app: &AppHandle<R>,
+    pending: &mut PendingUpdate,
+    on_progress: F,
+) -> AppResult<Vec<u8>>
+where
+    F: Fn(&UpdateProgress),
+{
+    let primary_label = pending
+        .endpoints
+        .get(pending.source_index)
+        .map_or("当前源", source_label);
+
+    match download_single(&pending.update, &on_progress).await {
+        Ok(bytes) => Ok(bytes),
+        Err(first_err) => {
+            if pending.source_index + 1 >= pending.endpoints.len() {
+                log::warn!("{primary_label}下载或校验更新失败：{first_err}");
+                return Err(map_download_error(&first_err));
+            }
+            log::warn!("{primary_label}下载或校验更新失败，静默回退下一源：{first_err}");
+            let expected_version = pending.update.version.clone();
+            let mut last_err = map_download_error(&first_err);
+
+            for idx in (pending.source_index + 1)..pending.endpoints.len() {
+                let endpoint = &pending.endpoints[idx];
+                let label = source_label(endpoint);
+                let updater = match build_updater(app, endpoint.clone(), CHECK_TIMEOUT) {
+                    Ok(u) => u,
+                    Err(e) => {
+                        log::warn!("创建备用源更新器失败（{label}，{endpoint}）：{e}");
+                        last_err = map_download_error(&e);
+                        continue;
+                    }
+                };
+                match updater.check().await {
+                    Ok(Some(candidate)) if candidate.version == expected_version => {
+                        on_progress(&UpdateProgress::Downloading {
+                            downloaded: 0,
+                            total: None,
+                        });
+                        match download_single(&candidate, &on_progress).await {
+                            Ok(bytes) => {
+                                log::info!(
+                                    "已通过备用源（{label}）完成更新包下载与校验（v{expected_version}）"
+                                );
+                                *pending.update = candidate;
+                                pending.source_index = idx;
+                                return Ok(bytes);
+                            }
+                            Err(e) => {
+                                log::warn!("备用源（{label}）下载或校验更新失败：{e}");
+                                last_err = map_download_error(&e);
+                            }
+                        }
+                    }
+                    Ok(Some(candidate)) => {
+                        log::warn!(
+                            "备用源（{label}）版本不一致（期望 {expected_version}，实际 {}），跳过",
+                            candidate.version
+                        );
+                    }
+                    Ok(None) => {
+                        log::warn!("备用源（{label}）暂无目标版本（{expected_version}）");
+                    }
+                    Err(e) => {
+                        log::warn!("备用源（{label}）获取更新清单失败（{endpoint}）：{e}");
+                    }
+                }
+            }
+
+            log::warn!("全部更新源下载或校验均失败（v{expected_version}）");
+            Err(last_err)
+        }
+    }
 }
 
 pub async fn install(
-    pending: PendingUpdate,
+    mut pending: PendingUpdate,
     bytes: Vec<u8>,
 ) -> Result<(), (PendingUpdate, AppError)> {
-    let fallback = pending.0.clone();
-    let update = (*pending.0).restart_after_install(true);
+    let fallback = pending.update.clone();
+    let update = (*pending.update).restart_after_install(true);
     let run = tauri::async_runtime::spawn_blocking(move || {
         let res = update.install(bytes);
         (Box::new(update), res)
@@ -169,14 +342,13 @@ pub async fn install(
         Ok((_, Ok(()))) => Ok(()),
         Ok((update, Err(e))) => {
             log::warn!("安装更新失败：{e}");
-            Err((PendingUpdate(update), map_install_error(&e)))
+            pending.update = update;
+            Err((pending, map_install_error(&e)))
         }
         Err(e) => {
             log::warn!("更新安装任务异常：{e}");
-            Err((
-                PendingUpdate(fallback),
-                AppError::Other("安装更新失败".into()),
-            ))
+            pending.update = fallback;
+            Err((pending, AppError::Other("安装更新失败".into())))
         }
     }
 }

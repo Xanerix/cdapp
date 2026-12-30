@@ -199,6 +199,7 @@ pub fn run() {
             commands::storage_relocate,
             commands::storage_switch,
             commands::update_status,
+            commands::update_set_channel,
             commands::update_check,
             commands::update_install,
             commands::account_state,

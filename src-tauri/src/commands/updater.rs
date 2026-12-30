@@ -5,11 +5,21 @@ use tauri::{AppHandle, State};
 
 use super::VoiceState;
 use crate::error::{AppError, AppResult};
-use crate::updater::{self, UpdateCheckResult, UpdateProgress, UpdateStatus, UpdaterState};
+use crate::updater::{
+    self, UpdateChannel, UpdateCheckResult, UpdateProgress, UpdateStatus, UpdaterState,
+};
 
 #[tauri::command]
 pub async fn update_status(state: State<'_, UpdaterState>) -> AppResult<UpdateStatus> {
     Ok(state.status().await)
+}
+
+#[tauri::command]
+pub async fn update_set_channel(
+    channel: UpdateChannel,
+    state: State<'_, UpdaterState>,
+) -> AppResult<UpdateStatus> {
+    state.set_channel(channel).await
 }
 
 #[tauri::command]
@@ -30,7 +40,7 @@ pub async fn update_install(
     if crate::storage::is_busy_or_frozen() {
         return Err(AppError::Other("数据目录正在迁移".into()));
     }
-    let package = updater::download(&state, &progress).await?;
+    let package = updater::download(&app, &state, &progress).await?;
     if crate::storage::is_busy_or_frozen() {
         let err = AppError::Other("数据目录正在迁移".into());
         updater::abort_install(&state, package, &err).await;

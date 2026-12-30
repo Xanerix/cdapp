@@ -1,7 +1,14 @@
 import { Channel } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createStore } from "solid-js/store";
-import { api, errorText, type UpdateInfo, type UpdateProgress, type UpdateStatus } from "../lib/api";
+import {
+  api,
+  errorText,
+  type UpdateChannel,
+  type UpdateInfo,
+  type UpdateProgress,
+  type UpdateStatus,
+} from "../lib/api";
 import { logUiAnomaly } from "../lib/diag";
 import { setUi, ui } from "./ui";
 
@@ -17,6 +24,8 @@ export type UpdaterPhase =
 
 const initial = () => ({
   currentVersion: "",
+  channel: "stable" as UpdateChannel,
+  channelBusy: false,
   info: null as UpdateInfo | null,
   phase: "idle" as UpdaterPhase,
   downloaded: 0,
@@ -39,6 +48,7 @@ function applyStatus(status: UpdateStatus) {
     case "up_to_date":
       setUpdater({
         currentVersion: status.currentVersion,
+        channel: status.channel,
         phase: status.phase,
         info: null,
         error: null,
@@ -47,6 +57,7 @@ function applyStatus(status: UpdateStatus) {
     case "available":
       setUpdater({
         currentVersion: status.info.currentVersion,
+        channel: status.channel,
         info: status.info,
         phase: "available",
         error: null,
@@ -55,6 +66,7 @@ function applyStatus(status: UpdateStatus) {
     case "downloading":
       setUpdater({
         currentVersion: status.info.currentVersion,
+        channel: status.channel,
         info: status.info,
         phase: "downloading",
         downloaded: status.downloaded,
@@ -67,6 +79,7 @@ function applyStatus(status: UpdateStatus) {
     case "installing":
       setUpdater({
         currentVersion: status.info.currentVersion,
+        channel: status.channel,
         info: status.info,
         phase: status.phase,
         error: null,
@@ -76,6 +89,7 @@ function applyStatus(status: UpdateStatus) {
     case "error":
       setUpdater({
         currentVersion: status.currentVersion,
+        channel: status.channel,
         info: status.info,
         phase: "error",
         error: status.message,
@@ -114,6 +128,23 @@ export async function loadUpdateStatus(): Promise<void> {
   } catch {}
 }
 
+export async function setUpdateChannel(channel: UpdateChannel): Promise<void> {
+  if (updater.bootOverlay || updater.channelBusy || channel === updater.channel) return;
+  const seq = ++stateSeq;
+  setUpdater("channelBusy", true);
+  try {
+    const status = await api.updateSetChannel(channel);
+    if (seq !== stateSeq || updater.bootOverlay) return;
+    applyStatus(status);
+    setUpdater("promptOpen", false);
+  } finally {
+    setUpdater("channelBusy", false);
+  }
+  if (seq === stateSeq && !updater.bootOverlay) {
+    void checkForUpdate();
+  }
+}
+
 export async function checkOnStartup(): Promise<void> {
   if (startupStarted) return;
   startupStarted = true;
@@ -121,11 +152,12 @@ export async function checkOnStartup(): Promise<void> {
   const seq = stateSeq;
   try {
     const res = await api.updateCheck();
-    if (updater.bootOverlay) return;
+    if (seq !== stateSeq || updater.bootOverlay) return;
     stateSeq += 1;
     if (res.status === "available") {
       setUpdater({
         currentVersion: res.info.currentVersion,
+        channel: res.channel,
         info: res.info,
         phase: "available",
         error: null,
@@ -134,6 +166,7 @@ export async function checkOnStartup(): Promise<void> {
     } else {
       setUpdater({
         currentVersion: res.currentVersion,
+        channel: res.channel,
         info: null,
         phase: "up_to_date",
         error: null,
@@ -152,16 +185,17 @@ export async function checkOnStartup(): Promise<void> {
 }
 
 export async function checkForUpdate(): Promise<void> {
-  if (updater.phase === "checking" || updater.bootOverlay) return;
-  stateSeq += 1;
+  if (updater.phase === "checking" || updater.bootOverlay || updater.channelBusy) return;
+  const seq = ++stateSeq;
   setUpdater({ phase: "checking", error: null });
   try {
     const res = await api.updateCheck();
-    if (updater.bootOverlay) return;
+    if (seq !== stateSeq || updater.bootOverlay) return;
     stateSeq += 1;
     if (res.status === "available") {
       setUpdater({
         currentVersion: res.info.currentVersion,
+        channel: res.channel,
         info: res.info,
         phase: "available",
         error: null,
@@ -169,13 +203,14 @@ export async function checkForUpdate(): Promise<void> {
     } else {
       setUpdater({
         currentVersion: res.currentVersion,
+        channel: res.channel,
         info: null,
         phase: "up_to_date",
         error: null,
       });
     }
   } catch (e) {
-    if (updater.bootOverlay) return;
+    if (seq !== stateSeq || updater.bootOverlay) return;
     stateSeq += 1;
     setUpdater({
       phase: "error",

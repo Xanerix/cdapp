@@ -1,16 +1,27 @@
 import { beforeEach, expect, mock, test } from "bun:test";
-import type { UpdateProgress } from "../../lib/api";
+import type { UpdateChannel, UpdateProgress } from "../../lib/api";
 
 type ProgressHandler = (event: UpdateProgress) => void;
 
+let currentChannel: UpdateChannel = "stable";
 let checkImpl: () => Promise<unknown> = async () => ({
   status: "up_to_date",
   currentVersion: "0.1.0",
+  channel: currentChannel,
 });
 let statusImpl: () => Promise<unknown> = async () => ({
   phase: "idle",
   currentVersion: "0.1.0",
+  channel: currentChannel,
 });
+let setChannelImpl: (channel: UpdateChannel) => Promise<unknown> = async (channel) => {
+  currentChannel = channel;
+  return {
+    phase: "idle",
+    currentVersion: "0.1.0",
+    channel,
+  };
+};
 let installImpl: (emit: ProgressHandler) => Promise<void> = async () => {};
 const openedUrls: string[] = [];
 
@@ -21,6 +32,7 @@ class MockChannel<T> {
 mock.module("@tauri-apps/api/core", () => ({
   invoke: async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "update_status") return statusImpl();
+    if (cmd === "update_set_channel") return setChannelImpl(args?.channel as UpdateChannel);
     if (cmd === "update_check") return checkImpl();
     if (cmd === "update_install") {
       const ch = args?.progress as MockChannel<UpdateProgress>;
@@ -47,6 +59,7 @@ const {
   openReleasePage,
   openUpdatePrompt,
   resetUpdaterForTest,
+  setUpdateChannel,
   startUpdateInstall,
   updateAvailable,
   updateBootActive,
@@ -63,12 +76,29 @@ const SAMPLE_INFO = {
   releaseUrl: "https://github.com/peter2500zz/cdapp/releases/tag/v0.2.0",
 };
 
+const NIGHTLY_INFO = {
+  currentVersion: "0.1.0",
+  version: "0.1.1-nightly.20261230.1",
+  notes: "## 预览\n- 最新提交",
+  pubDate: "2026-12-30",
+  releaseUrl: "https://github.com/peter2500zz/cdapp/releases/tag/nightly",
+};
+
 beforeEach(() => {
   openedUrls.length = 0;
+  currentChannel = "stable";
   setUi("settings", null);
   resetUpdaterForTest();
-  statusImpl = async () => ({ phase: "idle", currentVersion: "0.1.0" });
-  checkImpl = async () => ({ status: "up_to_date", currentVersion: "0.1.0" });
+  statusImpl = async () => ({ phase: "idle", currentVersion: "0.1.0", channel: currentChannel });
+  setChannelImpl = async (channel) => {
+    currentChannel = channel;
+    return { phase: "idle", currentVersion: "0.1.0", channel };
+  };
+  checkImpl = async () => ({
+    status: "up_to_date",
+    currentVersion: "0.1.0",
+    channel: currentChannel,
+  });
   installImpl = async () => {};
 });
 
@@ -83,7 +113,7 @@ test("启动静默检查发现新版本时自动弹窗，检查失败不打扰�
   expect(updater.error).toBeNull();
 
   resetUpdaterForTest();
-  checkImpl = async () => ({ status: "available", info: SAMPLE_INFO });
+  checkImpl = async () => ({ status: "available", channel: "stable", info: SAMPLE_INFO });
   await checkOnStartup();
   expect(updateAvailable()).toBe(true);
   expect(updater.promptOpen).toBe(true);
@@ -96,7 +126,7 @@ test("启动静默检查发现新版本时自动弹窗，检查失败不打扰�
 });
 
 test("点击立即更新后切入加载页并追踪下载、校验、安装与失败返回", async () => {
-  checkImpl = async () => ({ status: "available", info: SAMPLE_INFO });
+  checkImpl = async () => ({ status: "available", channel: "stable", info: SAMPLE_INFO });
   await checkForUpdate();
   expect(updater.phase).toBe("available");
 
@@ -151,21 +181,21 @@ test("晚到的 loadUpdateStatus 不会覆盖已查到的更新或阻塞错误�
     new Promise((resolve) => {
       resolveStatus = resolve;
     });
-  checkImpl = async () => ({ status: "available", info: SAMPLE_INFO });
+  checkImpl = async () => ({ status: "available", channel: "stable", info: SAMPLE_INFO });
 
   const slowStatus = loadUpdateStatus();
   await checkOnStartup();
   expect(updater.phase).toBe("available");
   expect(updater.promptOpen).toBe(true);
 
-  resolveStatus({ phase: "idle", currentVersion: "0.1.0" });
+  resolveStatus({ phase: "idle", currentVersion: "0.1.0", channel: "stable" });
   await slowStatus;
   expect(updater.phase).toBe("available");
   expect(updater.info?.version).toBe("0.2.0");
   expect(updater.promptOpen).toBe(true);
 
   resetUpdaterForTest();
-  statusImpl = async () => ({ phase: "checking", currentVersion: "0.1.0" });
+  statusImpl = async () => ({ phase: "checking", currentVersion: "0.1.0", channel: "stable" });
   checkImpl = async () => {
     throw new Error("检查更新失败");
   };
@@ -174,14 +204,14 @@ test("晚到的 loadUpdateStatus 不会覆盖已查到的更新或阻塞错误�
   await checkOnStartup();
   expect(updater.phase).toBe("idle");
 
-  checkImpl = async () => ({ status: "up_to_date", currentVersion: "0.1.0" });
+  checkImpl = async () => ({ status: "up_to_date", currentVersion: "0.1.0", channel: "stable" });
   await checkForUpdate();
   expect(updater.phase).toBe("up_to_date");
 });
 
 test("停留在更新设置页时启动检查不重复弹出模态框", async () => {
   setUi("settings", "update");
-  checkImpl = async () => ({ status: "available", info: SAMPLE_INFO });
+  checkImpl = async () => ({ status: "available", channel: "stable", info: SAMPLE_INFO });
   await checkOnStartup();
   expect(updater.phase).toBe("available");
   expect(updater.info?.version).toBe("0.2.0");
@@ -194,7 +224,7 @@ test("停留在更新设置页时启动检查不重复弹出模态框", async ()
 });
 
 test("安装失败后晚到的进度回调不会覆盖错误态，启动失败也不会清掉手动检查", async () => {
-  checkImpl = async () => ({ status: "available", info: SAMPLE_INFO });
+  checkImpl = async () => ({ status: "available", channel: "stable", info: SAMPLE_INFO });
   await checkForUpdate();
 
   let lateEmit!: ProgressHandler;
@@ -234,7 +264,71 @@ test("安装失败后晚到的进度回调不会覆盖错误态，启动失败�
   await startupTask;
   expect(updater.phase).toBe("checking");
 
-  resolveManual({ status: "up_to_date", currentVersion: "0.1.0" });
+  resolveManual({ status: "up_to_date", currentVersion: "0.1.0", channel: "stable" });
   await manualTask;
   expect(updater.phase).toBe("up_to_date");
+});
+
+test("切换更新渠道清空旧更新并按新渠道重新检查，旧渠道晚到结果不会覆盖", async () => {
+  checkImpl = async () => ({ status: "available", channel: "stable", info: SAMPLE_INFO });
+  await checkOnStartup();
+  expect(updater.channel).toBe("stable");
+  expect(updater.info?.version).toBe("0.2.0");
+  expect(updater.promptOpen).toBe(true);
+
+  let resolveNightlyCheck!: (value: unknown) => void;
+  checkImpl = () =>
+    new Promise((resolve) => {
+      resolveNightlyCheck = resolve;
+    });
+
+  await setUpdateChannel("nightly");
+  expect(updater.channel).toBe("nightly");
+  expect(updater.info).toBeNull();
+  expect(updater.promptOpen).toBe(false);
+  expect(updater.phase).toBe("checking");
+
+  resolveNightlyCheck({ status: "available", channel: "nightly", info: NIGHTLY_INFO });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(updater.phase).toBe("available");
+  expect(updater.info?.version).toBe("0.1.1-nightly.20261230.1");
+
+  let resolveOldCheck!: (value: unknown) => void;
+  let resolveNewCheck!: (value: unknown) => void;
+  let seqCalls = 0;
+  checkImpl = () => {
+    seqCalls += 1;
+    if (seqCalls === 1) {
+      return new Promise((resolve) => {
+        resolveOldCheck = resolve;
+      });
+    }
+    return new Promise((resolve) => {
+      resolveNewCheck = resolve;
+    });
+  };
+
+  const oldCheck = checkForUpdate();
+  expect(updater.phase).toBe("checking");
+  await setUpdateChannel("stable");
+  expect(updater.channel).toBe("stable");
+  expect(updater.phase).toBe("checking");
+
+  resolveOldCheck({ status: "available", channel: "nightly", info: NIGHTLY_INFO });
+  await oldCheck;
+  expect(updater.channel).toBe("stable");
+  expect(updater.phase).toBe("checking");
+  expect(updater.info).toBeNull();
+
+  resolveNewCheck({ status: "up_to_date", channel: "stable", currentVersion: "0.1.0" });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(updater.channel).toBe("stable");
+  expect(updater.phase).toBe("up_to_date");
+
+  setChannelImpl = async () => {
+    throw new Error("数据目录不可用");
+  };
+  await expect(setUpdateChannel("nightly")).rejects.toThrow("数据目录不可用");
+  expect(updater.channel).toBe("stable");
+  expect(updater.channelBusy).toBe(false);
 });

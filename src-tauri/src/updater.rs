@@ -5,10 +5,15 @@ use tokio::sync::{Mutex, watch};
 
 use crate::error::{AppError, AppResult};
 
+mod channel;
 #[cfg(desktop)]
 mod desktop;
 #[cfg(mobile)]
 mod mobile;
+#[cfg(test)]
+mod tests;
+
+pub use self::channel::UpdateChannel;
 
 pub const RELEASES_URL: &str = "https://github.com/peter2500zz/cdapp/releases";
 
@@ -28,32 +33,40 @@ pub enum UpdateStatus {
     Idle {
         #[serde(rename = "currentVersion")]
         current_version: String,
+        channel: UpdateChannel,
     },
     Checking {
         #[serde(rename = "currentVersion")]
         current_version: String,
+        channel: UpdateChannel,
     },
     UpToDate {
         #[serde(rename = "currentVersion")]
         current_version: String,
+        channel: UpdateChannel,
     },
     Available {
+        channel: UpdateChannel,
         info: UpdateInfo,
     },
     Downloading {
+        channel: UpdateChannel,
         info: UpdateInfo,
         downloaded: u64,
         total: Option<u64>,
     },
     Verifying {
+        channel: UpdateChannel,
         info: UpdateInfo,
     },
     Installing {
+        channel: UpdateChannel,
         info: UpdateInfo,
     },
     Error {
         #[serde(rename = "currentVersion")]
         current_version: String,
+        channel: UpdateChannel,
         info: Option<UpdateInfo>,
         message: String,
     },
@@ -73,8 +86,10 @@ pub enum UpdateCheckResult {
     UpToDate {
         #[serde(rename = "currentVersion")]
         current_version: String,
+        channel: UpdateChannel,
     },
     Available {
+        channel: UpdateChannel,
         info: UpdateInfo,
     },
 }
@@ -86,6 +101,8 @@ type PlatformHandle = mobile::PendingUpdate;
 
 struct Inner {
     current_version: String,
+    channel: UpdateChannel,
+    generation: u64,
     status: UpdateStatus,
     pending: Option<PlatformHandle>,
     pending_info: Option<UpdateInfo>,
@@ -100,12 +117,21 @@ pub struct UpdaterState {
 impl UpdaterState {
     #[must_use]
     pub fn new(current_version: String) -> Self {
+        let initial_channel = channel::load(&current_version);
+        Self::with_channel(current_version, initial_channel)
+    }
+
+    #[must_use]
+    fn with_channel(current_version: String, initial_channel: UpdateChannel) -> Self {
         let status = UpdateStatus::Idle {
             current_version: current_version.clone(),
+            channel: initial_channel,
         };
         Self {
             inner: Mutex::new(Inner {
                 current_version,
+                channel: initial_channel,
+                generation: 0,
                 status,
                 pending: None,
                 pending_info: None,
@@ -117,6 +143,33 @@ impl UpdaterState {
 
     pub async fn status(&self) -> UpdateStatus {
         self.inner.lock().await.status.clone()
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn set_channel(&self, next: UpdateChannel) -> AppResult<UpdateStatus> {
+        let mut guard = self.inner.lock().await;
+        if guard.installing {
+            return Err(AppError::Other("正在更新".into()));
+        }
+        if guard.channel == next {
+            return Ok(guard.status.clone());
+        }
+        channel::save(next)?;
+        Self::apply_channel_locked(&mut guard, next);
+        log::info!("更新渠道已切换为：{}", next.label());
+        Ok(guard.status.clone())
+    }
+
+    fn apply_channel_locked(guard: &mut Inner, next: UpdateChannel) {
+        guard.channel = next;
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.pending = None;
+        guard.pending_info = None;
+        guard.check_done = None;
+        guard.status = UpdateStatus::Idle {
+            current_version: guard.current_version.clone(),
+            channel: next,
+        };
     }
 
     async fn begin_check(&self) -> Result<CheckTicket, watch::Receiver<bool>> {
@@ -131,38 +184,55 @@ impl UpdaterState {
         guard.check_done = Some(rx);
         guard.status = UpdateStatus::Checking {
             current_version: guard.current_version.clone(),
+            channel: guard.channel,
         };
-        Ok(CheckTicket::Leader(tx))
+        Ok(CheckTicket::Leader {
+            done_tx: tx,
+            channel: guard.channel,
+            generation: guard.generation,
+        })
     }
 
     async fn finish_check(
         &self,
         done_tx: watch::Sender<bool>,
+        generation: u64,
         outcome: AppResult<Option<(UpdateInfo, PlatformHandle)>>,
     ) -> AppResult<UpdateCheckResult> {
         let mut guard = self.inner.lock().await;
+        if guard.generation != generation {
+            let _ = done_tx.send(true);
+            return Err(AppError::Other("更新渠道已切换".into()));
+        }
         guard.check_done = None;
+        let channel = guard.channel;
         let result = match outcome {
             Ok(Some((info, handle))) => {
                 guard.pending = Some(handle);
                 guard.pending_info = Some(info.clone());
-                guard.status = UpdateStatus::Available { info: info.clone() };
-                Ok(UpdateCheckResult::Available { info })
+                guard.status = UpdateStatus::Available {
+                    channel,
+                    info: info.clone(),
+                };
+                Ok(UpdateCheckResult::Available { channel, info })
             }
             Ok(None) => {
                 guard.pending = None;
                 guard.pending_info = None;
                 guard.status = UpdateStatus::UpToDate {
                     current_version: guard.current_version.clone(),
+                    channel,
                 };
                 Ok(UpdateCheckResult::UpToDate {
                     current_version: guard.current_version.clone(),
+                    channel,
                 })
             }
             Err(err) => {
                 let message = err.to_string();
                 guard.status = UpdateStatus::Error {
                     current_version: guard.current_version.clone(),
+                    channel,
                     info: guard.pending_info.clone(),
                     message,
                 };
@@ -176,15 +246,21 @@ impl UpdaterState {
     async fn snapshot_after_wait(&self) -> AppResult<UpdateCheckResult> {
         let guard = self.inner.lock().await;
         match &guard.status {
-            UpdateStatus::Available { info } => {
-                Ok(UpdateCheckResult::Available { info: info.clone() })
-            }
-            UpdateStatus::UpToDate { current_version } => Ok(UpdateCheckResult::UpToDate {
+            UpdateStatus::Available { channel, info } => Ok(UpdateCheckResult::Available {
+                channel: *channel,
+                info: info.clone(),
+            }),
+            UpdateStatus::UpToDate {
+                current_version,
+                channel,
+            } => Ok(UpdateCheckResult::UpToDate {
                 current_version: current_version.clone(),
+                channel: *channel,
             }),
             UpdateStatus::Error { message, .. } => Err(AppError::Other(message.clone())),
             _ => Ok(UpdateCheckResult::UpToDate {
                 current_version: guard.current_version.clone(),
+                channel: guard.channel,
             }),
         }
     }
@@ -203,6 +279,7 @@ impl UpdaterState {
         };
         guard.installing = true;
         guard.status = UpdateStatus::Downloading {
+            channel: guard.channel,
             info: info.clone(),
             downloaded: 0,
             total: None,
@@ -212,14 +289,22 @@ impl UpdaterState {
 
     async fn set_progress(&self, info: &UpdateInfo, progress: &UpdateProgress) {
         let mut guard = self.inner.lock().await;
+        let channel = guard.channel;
         guard.status = match progress {
             UpdateProgress::Downloading { downloaded, total } => UpdateStatus::Downloading {
+                channel,
                 info: info.clone(),
                 downloaded: *downloaded,
                 total: *total,
             },
-            UpdateProgress::Verifying => UpdateStatus::Verifying { info: info.clone() },
-            UpdateProgress::Installing => UpdateStatus::Installing { info: info.clone() },
+            UpdateProgress::Verifying => UpdateStatus::Verifying {
+                channel,
+                info: info.clone(),
+            },
+            UpdateProgress::Installing => UpdateStatus::Installing {
+                channel,
+                info: info.clone(),
+            },
         };
     }
 
@@ -230,6 +315,7 @@ impl UpdaterState {
         guard.pending_info = Some(info.clone());
         guard.status = UpdateStatus::Error {
             current_version: guard.current_version.clone(),
+            channel: guard.channel,
             info: Some(info),
             message: err.to_string(),
         };
@@ -237,12 +323,19 @@ impl UpdaterState {
 }
 
 enum CheckTicket {
-    Leader(watch::Sender<bool>),
+    Leader {
+        done_tx: watch::Sender<bool>,
+        channel: UpdateChannel,
+        generation: u64,
+    },
     Busy,
 }
 
 #[must_use]
-pub fn release_url(version: &str) -> String {
+pub fn release_url(channel: UpdateChannel, version: &str) -> String {
+    if channel == UpdateChannel::Nightly {
+        return format!("{RELEASES_URL}/tag/nightly");
+    }
     let tag = version.strip_prefix('v').unwrap_or(version);
     if tag.is_empty() {
         RELEASES_URL.to_owned()
@@ -262,12 +355,16 @@ pub async fn check<R: Runtime>(
     state: &UpdaterState,
 ) -> AppResult<UpdateCheckResult> {
     match state.begin_check().await {
-        Ok(CheckTicket::Leader(done_tx)) => {
+        Ok(CheckTicket::Leader {
+            done_tx,
+            channel,
+            generation,
+        }) => {
             #[cfg(desktop)]
-            let outcome = desktop::check(app).await;
+            let outcome = desktop::check(app, channel).await;
             #[cfg(mobile)]
-            let outcome = mobile::check(app).await;
-            state.finish_check(done_tx, outcome).await
+            let outcome = mobile::check(app, channel).await;
+            state.finish_check(done_tx, generation, outcome).await
         }
         Ok(CheckTicket::Busy) => Err(AppError::Other("正在更新".into())),
         Err(mut done_rx) => {
@@ -284,18 +381,19 @@ pub struct VerifiedPackage {
 }
 
 #[allow(clippy::missing_errors_doc)]
-pub async fn download(
+pub async fn download<R: Runtime>(
+    app: &AppHandle<R>,
     state: &UpdaterState,
     progress: &Channel<UpdateProgress>,
 ) -> AppResult<VerifiedPackage> {
-    let (info, handle) = state.begin_download().await?;
+    let (info, mut handle) = state.begin_download().await?;
     #[cfg(desktop)]
-    let outcome = desktop::download(&handle, |stage| {
+    let outcome = desktop::download(app, &mut handle, |stage| {
         let _ = progress.send(stage.clone());
     })
     .await;
     #[cfg(mobile)]
-    let outcome = mobile::download(&handle, |stage| {
+    let outcome = mobile::download(app, &mut handle, |stage| {
         let _ = progress.send(stage.clone());
     })
     .await;
@@ -346,106 +444,5 @@ pub async fn install(state: &UpdaterState, package: VerifiedPackage) -> AppResul
             state.fail_install(returned_handle, info, &err).await;
             Err(err)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_release_url_without_duplicate_prefix() {
-        assert_eq!(
-            release_url("0.2.0"),
-            "https://github.com/peter2500zz/cdapp/releases/tag/v0.2.0"
-        );
-        assert_eq!(
-            release_url("v0.2.0"),
-            "https://github.com/peter2500zz/cdapp/releases/tag/v0.2.0"
-        );
-        assert_eq!(release_url(""), RELEASES_URL);
-    }
-
-    #[test]
-    fn formats_iso_date() {
-        assert_eq!(format_date(2026, 12, 3), "2026-12-03");
-    }
-
-    #[tokio::test]
-    async fn status_starts_idle_and_blocks_download_without_pending_update() {
-        let state = UpdaterState::new("0.1.0".into());
-        assert_eq!(
-            state.status().await,
-            UpdateStatus::Idle {
-                current_version: "0.1.0".into()
-            }
-        );
-        assert!(state.begin_download().await.is_err());
-    }
-
-    #[tokio::test]
-    async fn check_records_up_to_date_and_error_states() {
-        let state = UpdaterState::new("0.1.0".into());
-        let Ok(CheckTicket::Leader(tx)) = state.begin_check().await else {
-            panic!("expected leader ticket");
-        };
-        assert_eq!(
-            state.status().await,
-            UpdateStatus::Checking {
-                current_version: "0.1.0".into()
-            }
-        );
-        let up = state.finish_check(tx, Ok(None)).await.unwrap();
-        assert_eq!(
-            up,
-            UpdateCheckResult::UpToDate {
-                current_version: "0.1.0".into()
-            }
-        );
-        assert_eq!(
-            state.status().await,
-            UpdateStatus::UpToDate {
-                current_version: "0.1.0".into()
-            }
-        );
-
-        let Ok(CheckTicket::Leader(tx)) = state.begin_check().await else {
-            panic!("expected leader ticket");
-        };
-        let err = state
-            .finish_check(tx, Err(AppError::Other("检查更新失败".into())))
-            .await
-            .unwrap_err();
-        assert_eq!(err.to_string(), "检查更新失败");
-        assert_eq!(
-            state.status().await,
-            UpdateStatus::Error {
-                current_version: "0.1.0".into(),
-                info: None,
-                message: "检查更新失败".into(),
-            }
-        );
-    }
-
-    #[tokio::test]
-    async fn concurrent_check_waits_for_inflight_leader() {
-        let state = std::sync::Arc::new(UpdaterState::new("0.1.0".into()));
-        let Ok(CheckTicket::Leader(tx)) = state.begin_check().await else {
-            panic!("expected leader ticket");
-        };
-        let mut done_rx = state.begin_check().await.err().unwrap();
-        let state_bg = std::sync::Arc::clone(&state);
-        let handle = tokio::spawn(async move {
-            let _ = done_rx.wait_for(|done| *done).await;
-            state_bg.snapshot_after_wait().await
-        });
-        let _ = state.finish_check(tx, Ok(None)).await.unwrap();
-        let outcome = handle.await.unwrap().unwrap();
-        assert_eq!(
-            outcome,
-            UpdateCheckResult::UpToDate {
-                current_version: "0.1.0".into()
-            }
-        );
     }
 }
