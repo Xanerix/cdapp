@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::super::bridge::{Vendor, Watch};
 use super::super::signaling::{
-    LiveGrant, RoomCredentials, ShareSignaling, Tier, ViewerInfo, WatchGrant,
+    LiveEncoding, LiveGrant, RoomCredentials, ShareSignaling, Tier, ViewerInfo, WatchGrant,
 };
 use super::super::viewers::{OopzViewerState, PeerTracker, ViewerResolver, encode_oopz_update};
 use super::pacing::RejoinOutcome;
@@ -24,7 +24,7 @@ impl ShareSignaling for BlockingWatchSignaling {
         Err(AppError::Other("unused".into()))
     }
 
-    async fn update_live(&self, _: &str, _: &str, _: Tier) -> AppResult<u64> {
+    async fn update_live(&self, _: &str, _: &str, _: Tier) -> AppResult<LiveEncoding> {
         Err(AppError::Other("unused".into()))
     }
 

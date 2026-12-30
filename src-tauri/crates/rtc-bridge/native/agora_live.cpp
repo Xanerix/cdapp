@@ -109,6 +109,18 @@ struct PushHandler : IRtcEngineEventHandler {
 
 RtcConnection push_conn() { return RtcConnection(g_push_channel, g_push_uid); }
 
+int configure_simulcast(const agora_video_layer& layer) {
+    SimulcastStreamConfig config;
+    auto* engine = agora_internal::g_engine;
+    if (layer.frame_rate > 0) {
+        config.dimensions = VideoDimensions(layer.width, layer.height);
+        config.framerate = layer.frame_rate;
+        config.kBitrate = layer.kbps;
+        if (engine->setDualStreamModeEx(AUTO_SIMULCAST_STREAM, config, push_conn()) == 0) return 0;
+    }
+    return engine->setDualStreamModeEx(DISABLE_SIMULCAST_STREAM, {}, push_conn());
+}
+
 window_capture::Delivery send_window(void* texture, int width, int height, uint32_t id) {
     media::base::ExternalVideoFrame frame;
     frame.type = media::base::ExternalVideoFrame::VIDEO_BUFFER_TEXTURE;
@@ -369,7 +381,8 @@ extern "C" int32_t agora_publish(int32_t* sdk_rc) {
     return rc;
 }
 
-extern "C" int32_t agora_encoder(int32_t width, int32_t height, int32_t frame_rate, int32_t max_kbps, int32_t* sdk_rc) {
+extern "C" int32_t agora_encoder(int32_t width, int32_t height, int32_t frame_rate, int32_t max_kbps,
+                                  const agora_video_layer* secondary, int32_t* sdk_rc) {
     int32_t rc = SHARE_ERR_STATE;
     int raw = 0;
     AcquireSRWLockExclusive(&agora_internal::g_lock);
@@ -386,6 +399,7 @@ extern "C" int32_t agora_encoder(int32_t width, int32_t height, int32_t frame_ra
         } else {
             raw = agora_internal::g_engine->updateScreenCaptureParameters(g_cap);
         }
+        if (!raw && secondary) raw = configure_simulcast(*secondary);
         rc = raw == 0 ? SHARE_OK : SHARE_ERR_ENCODER;
     }
     ReleaseSRWLockExclusive(&agora_internal::g_lock);

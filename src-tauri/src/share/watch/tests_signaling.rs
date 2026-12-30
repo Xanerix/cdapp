@@ -31,7 +31,7 @@ impl ShareSignaling for MockWatchSignaling {
         _channel_id: &str,
         _user_id: &str,
         _tier: super::super::signaling::Tier,
-    ) -> AppResult<u64> {
+    ) -> AppResult<super::super::signaling::LiveEncoding> {
         Err(AppError::Other("unused".into()))
     }
 

@@ -413,6 +413,10 @@ async fn start_live_and_update_live_refresh_people_limit_in_background() {
         .await
         .unwrap();
     assert_eq!(grant.credentials.token, token);
+    assert_eq!(
+        grant.encoding.simulcast,
+        crate::share::signaling::Simulcast::SdkDefault
+    );
     assert_eq!(sig.audience_limit("ch-1", "uid-self"), 0);
     first_gate.notify_one();
     wait_for_limit(&sig, 3).await;
@@ -424,7 +428,10 @@ async fn start_live_and_update_live_refresh_people_limit_in_background() {
     };
     assert_eq!(
         sig.update_live("ch-1", "uid-self", tier_720).await.unwrap(),
-        2_000_000
+        LiveEncoding {
+            max_bitrate: 2_000_000,
+            ..LiveEncoding::default()
+        }
     );
     wait_for_limit(&sig, 8).await;
 
@@ -437,7 +444,10 @@ async fn start_live_and_update_live_refresh_people_limit_in_background() {
         sig.update_live("ch-1", "uid-self", tier_1080)
             .await
             .unwrap(),
-        4_000_000
+        LiveEncoding {
+            max_bitrate: 4_000_000,
+            ..LiveEncoding::default()
+        }
     );
     server.await.unwrap();
     tokio::time::sleep(Duration::from_millis(20)).await;

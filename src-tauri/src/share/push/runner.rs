@@ -123,7 +123,7 @@ async fn live(
     log::info!(
         "屏幕共享已发布：{width}x{height} {} 帧 {} kbps",
         req.tier.frame_rate,
-        push.kbps
+        fit::kbps(push.encoding.max_bitrate)
     );
     sink(ShareEvent::Live {
         width,
@@ -239,7 +239,8 @@ async fn on_event(
         Some(Event::SizeChanged { .. }) => {
             let next = fit::fit(req.tier.resolution, push.read_source(req));
             if next != push.size {
-                push.encode(next, req.tier.frame_rate).await?;
+                push.encode(next, req.tier.frame_rate, push.encoding)
+                    .await?;
                 log::info!("屏幕共享编码尺寸改为 {}x{}", next.0, next.1);
             }
         }
