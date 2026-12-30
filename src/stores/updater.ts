@@ -30,6 +30,7 @@ const initial = () => ({
 export const [updater, setUpdater] = createStore(initial());
 
 let startupStarted = false;
+let stateSeq = 0;
 
 function applyStatus(status: UpdateStatus) {
   switch (status.phase) {
@@ -105,8 +106,10 @@ export function updateBootLabel(): string {
 }
 
 export async function loadUpdateStatus(): Promise<void> {
+  const seq = stateSeq;
   try {
     const status = await api.updateStatus();
+    if (seq !== stateSeq || updater.bootOverlay) return;
     applyStatus(status);
   } catch {}
 }
@@ -115,15 +118,18 @@ export async function checkOnStartup(): Promise<void> {
   if (startupStarted) return;
   startupStarted = true;
   if (updater.bootOverlay) return;
+  const seq = stateSeq;
   try {
     const res = await api.updateCheck();
+    if (updater.bootOverlay) return;
+    stateSeq += 1;
     if (res.status === "available") {
       setUpdater({
         currentVersion: res.info.currentVersion,
         info: res.info,
         phase: "available",
         error: null,
-        promptOpen: true,
+        promptOpen: ui.settings !== "update",
       });
     } else {
       setUpdater({
@@ -134,15 +140,25 @@ export async function checkOnStartup(): Promise<void> {
       });
     }
   } catch (e) {
+    if (seq === stateSeq && !updater.bootOverlay && updater.phase === "checking") {
+      stateSeq += 1;
+      setUpdater({
+        phase: updater.info ? "available" : "idle",
+        error: null,
+      });
+    }
     logUiAnomaly("updater:startup", `启动检查更新失败：${errorText(e)}`);
   }
 }
 
 export async function checkForUpdate(): Promise<void> {
   if (updater.phase === "checking" || updater.bootOverlay) return;
+  stateSeq += 1;
   setUpdater({ phase: "checking", error: null });
   try {
     const res = await api.updateCheck();
+    if (updater.bootOverlay) return;
+    stateSeq += 1;
     if (res.status === "available") {
       setUpdater({
         currentVersion: res.info.currentVersion,
@@ -159,6 +175,8 @@ export async function checkForUpdate(): Promise<void> {
       });
     }
   } catch (e) {
+    if (updater.bootOverlay) return;
+    stateSeq += 1;
     setUpdater({
       phase: "error",
       error: errorText(e),
@@ -185,6 +203,7 @@ export async function startUpdateInstall(): Promise<void> {
     return;
   }
   const fromSettings = updater.bootOverlay ? updater.returnSettings : ui.settings !== null;
+  stateSeq += 1;
   setUpdater({
     promptOpen: false,
     bootOverlay: true,
@@ -196,8 +215,10 @@ export async function startUpdateInstall(): Promise<void> {
   });
   if (ui.settings !== null) setUi("settings", null);
 
+  let settled = false;
   const progress = new Channel<UpdateProgress>();
   progress.onmessage = (event) => {
+    if (settled) return;
     if (event.stage === "downloading") {
       setUpdater({
         phase: "downloading",
@@ -218,12 +239,15 @@ export async function startUpdateInstall(): Promise<void> {
       phase: "error",
       error: errorText(e),
     });
+  } finally {
+    settled = true;
   }
 }
 
 export function exitUpdateBoot() {
   if (updater.phase !== "error") return;
   const restoreSettings = updater.returnSettings;
+  stateSeq += 1;
   setUpdater({
     bootOverlay: false,
     returnSettings: false,
@@ -245,5 +269,6 @@ export async function openReleasePage(url?: string): Promise<void> {
 
 export function resetUpdaterForTest() {
   startupStarted = false;
+  stateSeq += 1;
   setUpdater(initial());
 }

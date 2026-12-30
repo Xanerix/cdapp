@@ -402,6 +402,16 @@ pub(crate) fn on_page_load<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+#[cfg(windows)]
+pub(crate) fn restore<R: Runtime>(app: &AppHandle<R>) {
+    if app.try_state::<Hotkeys<R>>().is_none() {
+        return;
+    }
+    if let Err(e) = reload(app) {
+        log::warn!("快捷键恢复失败：{e}");
+    }
+}
+
 fn apply_locked<R: Runtime>(
     app: &AppHandle<R>,
     hk: &Hotkeys<R>,

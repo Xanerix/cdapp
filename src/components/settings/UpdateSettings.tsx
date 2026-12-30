@@ -1,5 +1,6 @@
 import { Show, onMount } from "solid-js";
 import ExternalLink from "lucide-solid/icons/external-link";
+import { storage } from "../../stores/storage";
 import {
   checkForUpdate,
   loadUpdateStatus,
@@ -55,6 +56,7 @@ export default function UpdateSettings() {
             <button
               type="button"
               class="st-btn brand"
+              disabled={storage.busy}
               onClick={() => void startUpdateInstall()}
             >
               立即更新

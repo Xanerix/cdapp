@@ -484,4 +484,9 @@ impl KookSink {
             log::warn!("清理 KOOK 音乐动态失败：{e}");
         }
     }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn resume(&mut self) {
+        self.suppressed_session_id = None;
+    }
 }

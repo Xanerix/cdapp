@@ -49,6 +49,7 @@
       "endpoints": [
         "https://github.com/peter2500zz/cdapp/releases/latest/download/latest.json"
       ],
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
       }

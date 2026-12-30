@@ -301,15 +301,11 @@ pub async fn download(
     .await;
 
     match outcome {
-        Ok(bytes) => {
-            state.set_progress(&info, &UpdateProgress::Installing).await;
-            let _ = progress.send(UpdateProgress::Installing);
-            Ok(VerifiedPackage {
-                info,
-                handle,
-                bytes,
-            })
-        }
+        Ok(bytes) => Ok(VerifiedPackage {
+            info,
+            handle,
+            bytes,
+        }),
         Err(err) => {
             state.fail_install(handle, info, &err).await;
             Err(err)
@@ -317,21 +313,32 @@ pub async fn download(
     }
 }
 
-#[allow(clippy::missing_errors_doc)]
-pub async fn install<R: Runtime>(
-    app: &AppHandle<R>,
+pub async fn mark_installing(
     state: &UpdaterState,
-    package: VerifiedPackage,
-) -> AppResult<()> {
+    package: &VerifiedPackage,
+    progress: &Channel<UpdateProgress>,
+) {
+    state
+        .set_progress(&package.info, &UpdateProgress::Installing)
+        .await;
+    let _ = progress.send(UpdateProgress::Installing);
+}
+
+pub async fn abort_install(state: &UpdaterState, package: VerifiedPackage, err: &AppError) {
+    state.fail_install(package.handle, package.info, err).await;
+}
+
+#[allow(clippy::missing_errors_doc)]
+pub async fn install(state: &UpdaterState, package: VerifiedPackage) -> AppResult<()> {
     let VerifiedPackage {
         info,
         handle,
         bytes,
     } = package;
     #[cfg(desktop)]
-    let outcome = desktop::install(app, handle, bytes).await;
+    let outcome = desktop::install(handle, bytes).await;
     #[cfg(mobile)]
-    let outcome = mobile::install(app, handle, bytes).await;
+    let outcome = mobile::install(handle, bytes).await;
 
     match outcome {
         Ok(()) => Ok(()),

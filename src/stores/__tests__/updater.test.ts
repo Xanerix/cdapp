@@ -144,3 +144,97 @@ test("openReleasePage 仅打开 https 发布页地址", async () => {
   await openReleasePage(SAMPLE_INFO.releaseUrl);
   expect(openedUrls).toEqual([SAMPLE_INFO.releaseUrl]);
 });
+
+test("晚到的 loadUpdateStatus 不会覆盖已查到的更新或阻塞错误恢复", async () => {
+  let resolveStatus!: (value: unknown) => void;
+  statusImpl = () =>
+    new Promise((resolve) => {
+      resolveStatus = resolve;
+    });
+  checkImpl = async () => ({ status: "available", info: SAMPLE_INFO });
+
+  const slowStatus = loadUpdateStatus();
+  await checkOnStartup();
+  expect(updater.phase).toBe("available");
+  expect(updater.promptOpen).toBe(true);
+
+  resolveStatus({ phase: "idle", currentVersion: "0.1.0" });
+  await slowStatus;
+  expect(updater.phase).toBe("available");
+  expect(updater.info?.version).toBe("0.2.0");
+  expect(updater.promptOpen).toBe(true);
+
+  resetUpdaterForTest();
+  statusImpl = async () => ({ phase: "checking", currentVersion: "0.1.0" });
+  checkImpl = async () => {
+    throw new Error("检查更新失败");
+  };
+  await loadUpdateStatus();
+  expect(updater.phase).toBe("checking");
+  await checkOnStartup();
+  expect(updater.phase).toBe("idle");
+
+  checkImpl = async () => ({ status: "up_to_date", currentVersion: "0.1.0" });
+  await checkForUpdate();
+  expect(updater.phase).toBe("up_to_date");
+});
+
+test("停留在更新设置页时启动检查不重复弹出模态框", async () => {
+  setUi("settings", "update");
+  checkImpl = async () => ({ status: "available", info: SAMPLE_INFO });
+  await checkOnStartup();
+  expect(updater.phase).toBe("available");
+  expect(updater.info?.version).toBe("0.2.0");
+  expect(updater.promptOpen).toBe(false);
+
+  resetUpdaterForTest();
+  setUi("settings", "voice");
+  await checkOnStartup();
+  expect(updater.promptOpen).toBe(true);
+});
+
+test("安装失败后晚到的进度回调不会覆盖错误态，启动失败也不会清掉手动检查", async () => {
+  checkImpl = async () => ({ status: "available", info: SAMPLE_INFO });
+  await checkForUpdate();
+
+  let lateEmit!: ProgressHandler;
+  installImpl = async (emit) => {
+    lateEmit = emit;
+    throw new Error("数据目录正在迁移");
+  };
+  await startUpdateInstall();
+  expect(updater.phase).toBe("error");
+  expect(updater.error).toBe("数据目录正在迁移");
+
+  lateEmit({ stage: "installing" });
+  expect(updater.phase).toBe("error");
+  expect(updateBootLabel()).toBe("数据目录正在迁移");
+
+  resetUpdaterForTest();
+  let rejectStartup!: (reason?: unknown) => void;
+  let resolveManual!: (value: unknown) => void;
+  let calls = 0;
+  checkImpl = () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Promise((_, reject) => {
+        rejectStartup = reject;
+      });
+    }
+    return new Promise((resolve) => {
+      resolveManual = resolve;
+    });
+  };
+
+  const startupTask = checkOnStartup();
+  const manualTask = checkForUpdate();
+  expect(updater.phase).toBe("checking");
+
+  rejectStartup(new Error("检查更新失败"));
+  await startupTask;
+  expect(updater.phase).toBe("checking");
+
+  resolveManual({ status: "up_to_date", currentVersion: "0.1.0" });
+  await manualTask;
+  expect(updater.phase).toBe("up_to_date");
+});

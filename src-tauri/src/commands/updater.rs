@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use tauri::Manager;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
@@ -25,17 +27,42 @@ pub async fn update_install(
     state: State<'_, UpdaterState>,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
-    if crate::storage::is_frozen() {
+    if crate::storage::is_busy_or_frozen() {
         return Err(AppError::Other("数据目录正在迁移".into()));
     }
     let package = updater::download(&state, &progress).await?;
-    prepare_exit(&app, &voice).await;
-    updater::install(&app, &state, package).await
+    if crate::storage::is_busy_or_frozen() {
+        let err = AppError::Other("数据目录正在迁移".into());
+        updater::abort_install(&state, package, &err).await;
+        return Err(err);
+    }
+    updater::mark_installing(&state, &package, &progress).await;
+    #[cfg(windows)]
+    {
+        prepare_exit(&app, &voice, false).await;
+        let res = updater::install(&state, package).await;
+        if res.is_err() {
+            recover_after_install_failure(&app).await;
+        }
+        res
+    }
+    #[cfg(all(desktop, not(windows)))]
+    {
+        updater::install(&state, package).await?;
+        prepare_exit(&app, &voice, true).await;
+        app.restart();
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (&app, &voice);
+        updater::install(&state, package).await
+    }
 }
 
-async fn prepare_exit(app: &AppHandle, voice: &VoiceState) {
-    #[cfg(desktop)]
-    crate::hotkey::shutdown(app);
+#[cfg(desktop)]
+async fn prepare_exit(app: &AppHandle, voice: &VoiceState, stop_activity: bool) {
+    let handle = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::hotkey::shutdown(&handle)).await;
     let session = {
         let mut slot = voice.0.lock().await;
         slot.talk.set(false);
@@ -44,11 +71,31 @@ async fn prepare_exit(app: &AppHandle, voice: &VoiceState) {
     };
     tokio::join!(
         super::stop_share(app),
-        crate::activity::shutdown(app),
+        async {
+            if stop_activity {
+                crate::activity::shutdown(app).await;
+            } else {
+                crate::activity::pause_and_clear(app).await;
+            }
+        },
         async {
             if let Some(s) = session {
                 s.leave().await;
             }
         }
     );
+}
+
+#[cfg(windows)]
+async fn recover_after_install_failure(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    let handle = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::hotkey::restore(&handle)).await;
+    crate::activity::resume(app).await;
 }

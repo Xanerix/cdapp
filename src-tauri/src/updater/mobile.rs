@@ -18,8 +18,7 @@ where
     Err(AppError::Other("当前平台暂不支持应用内更新".into()))
 }
 
-pub async fn install<R: Runtime>(
-    _app: &AppHandle<R>,
+pub async fn install(
     pending: PendingUpdate,
     _bytes: Vec<u8>,
 ) -> Result<(), (PendingUpdate, AppError)> {

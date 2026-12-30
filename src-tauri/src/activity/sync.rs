@@ -260,10 +260,14 @@ impl ActivityRuntime {
     }
 
     pub async fn clear_all(&self, app: &AppHandle) {
-        bump_gen(&self.kook_gen);
-        bump_gen(&self.oopz_gen);
         let _ = self.stop.send(true);
         self.wake.notify_one();
+        self.pause_and_clear(app).await;
+    }
+
+    pub async fn pause_and_clear(&self, app: &AppHandle) {
+        bump_gen(&self.kook_gen);
+        bump_gen(&self.oopz_gen);
         let _ = join_bounded(
             CLEAR_TIMEOUT,
             async {
@@ -282,6 +286,19 @@ impl ActivityRuntime {
         if let Ok(mut active) = self.active_game_processes.lock() {
             *active = ActiveGameProcesses::default();
         }
+    }
+
+    #[cfg(any(windows, test))]
+    pub async fn resume(&self) {
+        {
+            let mut sink = self.kook.lock().await;
+            sink.resume();
+        }
+        {
+            let mut sink = self.oopz.lock().await;
+            sink.resume();
+        }
+        self.wake.notify_one();
     }
 }
 

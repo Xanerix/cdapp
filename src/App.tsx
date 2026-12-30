@@ -14,7 +14,7 @@ import Settings from "./components/settings/Settings";
 import PasswordPrompt from "./components/layout/PasswordPrompt";
 import ScreenSharePicker, { closeSharePicker } from "./components/layout/ScreenSharePicker";
 import ScreenView from "./components/layout/ScreenView";
-import { watch, watching } from "./stores/watch";
+import { setWatchMode, watch, watching } from "./stores/watch";
 import ConnectionBar from "./components/common/ConnectionBar";
 import { TipLayer } from "./components/common/Tip";
 import { checkPtt, loadAudioPrefs } from "./stores/voice";
@@ -50,8 +50,7 @@ export default function App() {
       void loadAudioPrefs();
       void loadHotkeys();
       void syncSounds();
-      void loadUpdateStatus();
-      void checkOnStartup();
+      void loadUpdateStatus().then(() => checkOnStartup());
       void boot();
     });
   });
@@ -80,17 +79,20 @@ export default function App() {
         cancelPassword();
         closeSharePicker();
       });
-    } else if (ui.settings !== null) {
+    } else if (ui.settings !== null || updateBootActive()) {
+      const enteringUpdate = updateBootActive();
       untrack(() => {
         closeInviteModals();
         cancelPassword();
         closeSharePicker();
         closeViewer();
+        if (enteringUpdate && watch.mode === "screen") void setWatchMode("stage");
       });
     }
   });
   createEffect(() => {
     if (
+      updateBootActive() ||
       ui.settings ||
       viewer.open ||
       hasInviteOverlayOpen() ||
@@ -165,9 +167,9 @@ export default function App() {
           </Show>
         </Match>
       </Switch>
-      <Show when={session.phase === "ready" && viewer.open}><MediaViewer /></Show>
-      <Show when={session.phase === "ready"}><InviteModals /></Show>
-      <Show when={session.phase === "ready"}><UserCard /></Show>
+      <Show when={session.phase === "ready" && viewer.open && !updateBootActive()}><MediaViewer /></Show>
+      <Show when={session.phase === "ready" && !updateBootActive()}><InviteModals /></Show>
+      <Show when={session.phase === "ready" && !updateBootActive()}><UserCard /></Show>
       <Show when={session.error && !updateBootActive()}>
         <div class="toast" onClick={() => setSession("error", null)}>{session.error}</div>
       </Show>

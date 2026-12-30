@@ -260,3 +260,12 @@ fn open_retries_lock_briefly_when_previous_instance_is_exiting() {
     drop(opened);
     fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn is_busy_or_frozen_reflects_write_gate_lock() {
+    assert!(!is_busy_or_frozen());
+    let guard = GATE.write().unwrap();
+    assert!(is_busy_or_frozen());
+    drop(guard);
+    assert!(!is_busy_or_frozen());
+}

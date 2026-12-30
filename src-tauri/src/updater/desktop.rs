@@ -11,27 +11,25 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub struct PendingUpdate(Box<Update>);
 
+#[cfg(debug_assertions)]
 fn apply_debug_overrides(
     mut builder: tauri_plugin_updater::UpdaterBuilder,
 ) -> Result<tauri_plugin_updater::UpdaterBuilder, UpdaterError> {
-    #[cfg(debug_assertions)]
-    {
-        if let Ok(raw) = std::env::var("CDAPP_UPDATE_ENDPOINTS") {
-            let urls: Vec<url::Url> = raw
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(url::Url::parse)
-                .collect::<Result<Vec<_>, _>>()?;
-            if !urls.is_empty() {
-                builder = builder.endpoints(urls)?;
-            }
+    if let Ok(raw) = std::env::var("CDAPP_UPDATE_ENDPOINTS") {
+        let urls: Vec<url::Url> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(url::Url::parse)
+            .collect::<Result<Vec<_>, _>>()?;
+        if !urls.is_empty() {
+            builder = builder.endpoints(urls)?;
         }
-        if let Ok(pubkey) = std::env::var("CDAPP_UPDATE_PUBKEY") {
-            let trimmed = pubkey.trim();
-            if !trimmed.is_empty() {
-                builder = builder.pubkey(trimmed.to_owned());
-            }
+    }
+    if let Ok(pubkey) = std::env::var("CDAPP_UPDATE_PUBKEY") {
+        let trimmed = pubkey.trim();
+        if !trimmed.is_empty() {
+            builder = builder.pubkey(trimmed.to_owned());
         }
     }
     Ok(builder)
@@ -55,7 +53,9 @@ fn map_download_error(err: &UpdaterError) -> AppError {
         UpdaterError::Minisign(_)
         | UpdaterError::Base64(_)
         | UpdaterError::SignatureUtf8(_)
-        | UpdaterError::InvalidUpdaterFormat => AppError::Other("更新校验失败".into()),
+        | UpdaterError::InvalidUpdaterFormat
+        | UpdaterError::SignedVersionMismatch { .. }
+        | UpdaterError::MissingSignedVersion => AppError::Other("更新校验失败".into()),
         _ => AppError::Other("下载更新失败".into()),
     }
 }
@@ -65,7 +65,9 @@ fn map_install_error(err: &UpdaterError) -> AppError {
         UpdaterError::Minisign(_)
         | UpdaterError::Base64(_)
         | UpdaterError::SignatureUtf8(_)
-        | UpdaterError::InvalidUpdaterFormat => AppError::Other("更新校验失败".into()),
+        | UpdaterError::InvalidUpdaterFormat
+        | UpdaterError::SignedVersionMismatch { .. }
+        | UpdaterError::MissingSignedVersion => AppError::Other("更新校验失败".into()),
         _ => AppError::Other("安装更新失败".into()),
     }
 }
@@ -87,11 +89,12 @@ fn into_info(update: &Update) -> UpdateInfo {
 pub async fn check<R: Runtime>(
     app: &AppHandle<R>,
 ) -> AppResult<Option<(UpdateInfo, PendingUpdate)>> {
-    let builder =
-        apply_debug_overrides(app.updater_builder().timeout(CHECK_TIMEOUT)).map_err(|e| {
-            log::warn!("更新器配置失败：{e}");
-            map_check_error(&e)
-        })?;
+    let builder = app.updater_builder().timeout(CHECK_TIMEOUT);
+    #[cfg(debug_assertions)]
+    let builder = apply_debug_overrides(builder).map_err(|e| {
+        log::warn!("更新器配置失败：{e}");
+        map_check_error(&e)
+    })?;
     let updater = builder.build().map_err(|e| {
         log::warn!("创建更新器失败：{e}");
         map_check_error(&e)
@@ -150,8 +153,7 @@ where
     Ok(bytes)
 }
 
-pub async fn install<R: Runtime>(
-    app: &AppHandle<R>,
+pub async fn install(
     pending: PendingUpdate,
     bytes: Vec<u8>,
 ) -> Result<(), (PendingUpdate, AppError)> {
@@ -164,13 +166,7 @@ pub async fn install<R: Runtime>(
     .await;
 
     match run {
-        Ok((_, Ok(()))) => {
-            #[cfg(not(windows))]
-            app.restart();
-            #[cfg(windows)]
-            let _ = app;
-            Ok(())
-        }
+        Ok((_, Ok(()))) => Ok(()),
         Ok((update, Err(e))) => {
             log::warn!("安装更新失败：{e}");
             Err((PendingUpdate(update), map_install_error(&e)))

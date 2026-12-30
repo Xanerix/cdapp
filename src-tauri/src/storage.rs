@@ -65,8 +65,8 @@ pub(super) static GATE: RwLock<()> = RwLock::new(());
 pub(super) static FROZEN: AtomicBool = AtomicBool::new(false);
 
 #[must_use]
-pub fn is_frozen() -> bool {
-    FROZEN.load(std::sync::atomic::Ordering::SeqCst)
+pub fn is_busy_or_frozen() -> bool {
+    FROZEN.load(std::sync::atomic::Ordering::SeqCst) || GATE.try_read().is_err()
 }
 
 pub fn init(fixed: &std::path::Path, default_root: &std::path::Path, legacy: &std::path::Path) {

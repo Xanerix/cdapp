@@ -3,6 +3,7 @@ import ExternalLink from "lucide-solid/icons/external-link";
 import X from "lucide-solid/icons/x";
 import { session } from "../../stores/session";
 import { soundsPending } from "../../stores/sounds";
+import { storage } from "../../stores/storage";
 import {
   dismissUpdatePrompt,
   openReleasePage,
@@ -100,6 +101,7 @@ function UpdateDialogBody(p: { titleId: string }) {
             ref={installBtn}
             type="button"
             class="dialog-primary"
+            disabled={storage.busy}
             onClick={() => void startUpdateInstall()}
           >
             立即更新
