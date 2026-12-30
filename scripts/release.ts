@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { cmdPrepareNightly } from "./nightly";
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const CHANGELOG_HEADING_RE = /^##\s+\[?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]?(?:\s|$|[-–—])/;
@@ -268,20 +269,34 @@ function cmdPrepare(rootDir: string, flags: Record<string, string | boolean>) {
 function cmdCheckSigning(flags: Record<string, string | boolean>) {
   const event = requireFlag(flags, "event");
   const tempDir = resolve(requireFlag(flags, "temp"));
+  const versionOverride =
+    typeof flags.version === "string" && flags.version.trim() ? flags.version.trim() : "";
   const hasKey = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY?.trim());
   if (!hasKey && event === "push") {
     throw new Error("缺少仓库 Secret：TAURI_SIGNING_PRIVATE_KEY");
   }
-  if (!hasKey) {
-    mkdirSync(tempDir, { recursive: true });
-    const cfgPath = join(tempDir, "unsigned.conf.json");
-    writeFileSync(cfgPath, JSON.stringify({ bundle: { createUpdaterArtifacts: false } }), "utf8");
-    writeGhFile("GITHUB_OUTPUT", { require_sig: "false", build_config: cfgPath });
-    console.log("signing key not set; dry-run will build unsigned installer");
-    return;
+  const override: Record<string, unknown> = {};
+  if (versionOverride) {
+    override.version = versionOverride;
   }
-  writeGhFile("GITHUB_OUTPUT", { require_sig: "true", build_config: "" });
-  console.log("signing key detected");
+  if (!hasKey) {
+    override.bundle = { createUpdaterArtifacts: false };
+  }
+  let buildConfig = "";
+  if (Object.keys(override).length > 0) {
+    mkdirSync(tempDir, { recursive: true });
+    buildConfig = join(tempDir, "build-override.conf.json");
+    writeFileSync(buildConfig, JSON.stringify(override), "utf8");
+  }
+  writeGhFile("GITHUB_OUTPUT", {
+    require_sig: hasKey ? "true" : "false",
+    build_config: buildConfig,
+  });
+  console.log(
+    hasKey
+      ? `signing key detected${versionOverride ? ` (version=${versionOverride})` : ""}`
+      : "signing key not set; dry-run will build unsigned installer",
+  );
 }
 
 function cmdFetchRtcSdk(rootDir: string, flags: Record<string, string | boolean>) {
@@ -389,7 +404,16 @@ function cmdAssembleRelease(rootDir: string, flags: Record<string, string | bool
   const entries = manifestPaths.map(
     (p) => JSON.parse(readFileSync(p, "utf8")) as PlatformManifest,
   );
-  const notes = extractChangelogSection(readFileSync(join(rootDir, "CHANGELOG.md"), "utf8"), version);
+  const notesFile =
+    typeof flags["notes-file"] === "string" && flags["notes-file"].trim()
+      ? resolve(flags["notes-file"].trim())
+      : "";
+  const notes = notesFile
+    ? readFileSync(notesFile, "utf8").trim()
+    : extractChangelogSection(readFileSync(join(rootDir, "CHANGELOG.md"), "utf8"), version);
+  if (!notes) {
+    throw new Error("更新说明内容为空");
+  }
   const pubDate = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const latest = assembleLatestJson({ version, tag, repo, notes, pubDate, entries });
 
@@ -421,6 +445,9 @@ if (import.meta.main) {
   switch (command) {
     case "prepare":
       cmdPrepare(rootDir, flags);
+      break;
+    case "prepare-nightly":
+      cmdPrepareNightly(rootDir, flags);
       break;
     case "check-signing":
       cmdCheckSigning(flags);

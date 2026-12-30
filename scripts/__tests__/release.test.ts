@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseReleaseNotes } from "../../src/lib/releaseNotes";
+import { buildNightlyNotes, computeNightlyVersion } from "../nightly";
 import {
   assembleLatestJson,
   extractChangelogSection,
@@ -141,5 +142,53 @@ describe("scripts/release", () => {
     const md = readFileSync(join(root, "CHANGELOG.md"), "utf8");
     const notes = extractChangelogSection(md, info.version);
     expect(parseReleaseNotes(notes).length).toBeGreaterThan(0);
+  });
+
+  test("computeNightlyVersion 在已打正式 tag 时自动递增补丁位并保持 SemVer 递增", () => {
+    const afterTag = computeNightlyVersion({
+      baseVersion: "0.1.0",
+      baseTagExists: true,
+      date: "20261230",
+      runNumber: 12,
+    });
+    expect(afterTag).toBe("0.1.1-nightly.20261230.12");
+
+    const beforeTag = computeNightlyVersion({
+      baseVersion: "0.2.0",
+      baseTagExists: false,
+      date: "20261230",
+      runNumber: 13,
+    });
+    expect(beforeTag).toBe("0.2.0-nightly.20261230.13");
+
+    expect(() =>
+      computeNightlyVersion({
+        baseVersion: "0.1.0",
+        baseTagExists: true,
+        date: "2026-12-30",
+        runNumber: 1,
+      }),
+    ).toThrow("构建日期格式无效");
+  });
+
+  test("buildNightlyNotes 生成前端可解析的预览版更新说明", () => {
+    const notes = buildNightlyNotes({
+      version: "0.1.1-nightly.20261230.12",
+      sha: "3fdd3775ee339e7092bac50b4b6ad74e8d532102",
+      commits: ["支持镜像源回退", "新增预览版渠道切换"],
+    });
+    expect(notes).toContain("`0.1.1-nightly.20261230.12`");
+    expect(notes).toContain("`3fdd377`");
+    expect(notes).toContain("- 新增预览版渠道切换");
+    const blocks = parseReleaseNotes(notes);
+    expect(blocks.some((b) => b.kind === "heading" && b.text === "近期改动")).toBe(true);
+    expect(blocks.some((b) => b.kind === "list")).toBe(true);
+
+    const emptyCommits = buildNightlyNotes({
+      version: "0.1.1-nightly.20261230.12",
+      sha: "3fdd377",
+      commits: [],
+    });
+    expect(emptyCommits).toContain("与当前稳定基线保持一致");
   });
 });

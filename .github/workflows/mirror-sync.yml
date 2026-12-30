@@ -1,0 +1,54 @@
+name: Mirror Sync
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Mirror channel to sync
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - stable
+          - nightly
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger mirror sync
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+          SSH_KEY: ${{ secrets.MIRROR_TRIGGER_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.MIRROR_SSH_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$SSH_KEY" ] || [ -z "$KNOWN_HOSTS" ]; then
+            echo "Mirror trigger secrets are not configured" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            CHANNEL="${INPUT_CHANNEL:-all}"
+          elif [ "$IS_PRERELEASE" = "true" ]; then
+            CHANNEL="nightly"
+          else
+            CHANNEL="stable"
+          fi
+          KEY_FILE="$(mktemp)"
+          HOSTS_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE" "$HOSTS_FILE"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOSTS_FILE"
+          ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOSTS_FILE" -i "$KEY_FILE" cd-update@origin-jp.mygo.plus "$CHANNEL"
