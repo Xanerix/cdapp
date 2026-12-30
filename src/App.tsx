@@ -36,6 +36,7 @@ import {
   checkOnStartup,
   loadUpdateStatus,
   openUpdatePrompt,
+  startPeriodicUpdateCheck,
   updateAvailable,
   updateBootActive,
 } from "./stores/updater";
@@ -44,13 +45,21 @@ import "./styles/theme.css";
 import "./styles/layout.css";
 
 export default function App() {
+  let stopPeriodicUpdate: (() => void) | null = null;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    stopPeriodicUpdate?.();
+    stopPeriodicUpdate = null;
+  });
   onMount(() => {
     void loadStorage().then((info) => {
-      if (info?.status !== "ready") return;
+      if (disposed || info?.status !== "ready") return;
       void loadAudioPrefs();
       void loadHotkeys();
       void syncSounds();
       void loadUpdateStatus().then(() => checkOnStartup());
+      stopPeriodicUpdate = startPeriodicUpdateCheck();
       void boot();
     });
   });

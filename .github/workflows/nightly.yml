@@ -139,6 +139,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
 
@@ -223,20 +225,24 @@ jobs:
               "${ASSETS[@]}"
           fi
 
-      - name: Trigger mirror sync for nightly
+      - name: Sync nightly release to CNB mirror
         continue-on-error: true
         env:
-          SSH_KEY: ${{ secrets.MIRROR_TRIGGER_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.MIRROR_SSH_KNOWN_HOSTS }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          PRODUCT_NAME: ${{ needs.prepare.outputs.product_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ github.sha }}
+          TEMP_DIR: ${{ runner.temp }}
         run: |
-          if [ -z "$SSH_KEY" ] || [ -z "$KNOWN_HOSTS" ]; then
-            echo "Mirror trigger secrets not configured; skipping"
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "CNB_TOKEN secret not configured; skipping CNB mirror sync"
             exit 0
           fi
-          KEY_FILE="$(mktemp)"
-          HOSTS_FILE="$(mktemp)"
-          trap 'rm -f "$KEY_FILE" "$HOSTS_FILE"' EXIT
-          printf '%s\n' "$SSH_KEY" | tr -d '\r' > "$KEY_FILE"
-          chmod 600 "$KEY_FILE"
-          printf '%s\n' "$KNOWN_HOSTS" | tr -d '\r' > "$HOSTS_FILE"
-          ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOSTS_FILE" -i "$KEY_FILE" cd-update@origin-jp.mygo.plus nightly
+          bun scripts/cnb.ts sync-local \
+            --tag "$TAG" \
+            --title "$PRODUCT_NAME Nightly ($VERSION)" \
+            --notes-file "$TEMP_DIR/release-out/release-notes.md" \
+            --assets-dir "$TEMP_DIR/release-out/assets" \
+            --commit "$SHA" \
+            --prerelease

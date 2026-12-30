@@ -52,6 +52,7 @@ mock.module("@tauri-apps/plugin-opener", () => ({
 const { setUi, ui } = await import("../ui");
 const {
   checkForUpdate,
+  checkInBackground,
   checkOnStartup,
   dismissUpdatePrompt,
   exitUpdateBoot,
@@ -60,6 +61,7 @@ const {
   openUpdatePrompt,
   resetUpdaterForTest,
   setUpdateChannel,
+  startPeriodicUpdateCheck,
   startUpdateInstall,
   updateAvailable,
   updateBootActive,
@@ -331,4 +333,93 @@ test("切换更新渠道清空旧更新并按新渠道重新检查，旧渠道�
   await expect(setUpdateChannel("nightly")).rejects.toThrow("数据目录不可用");
   expect(updater.channel).toBe("stable");
   expect(updater.channelBusy).toBe(false);
+});
+
+test("后台检查发现新版本时不弹窗，仅更新状态供右上角提示，失败静默忽略", async () => {
+  checkImpl = async () => ({ status: "available", channel: "stable", info: SAMPLE_INFO });
+  await checkInBackground();
+  expect(updateAvailable()).toBe(true);
+  expect(updater.phase).toBe("available");
+  expect(updater.info?.version).toBe("0.2.0");
+  expect(updater.promptOpen).toBe(false);
+  expect(updater.error).toBeNull();
+
+  checkImpl = async () => {
+    throw new Error("检查更新失败");
+  };
+  await checkInBackground();
+  expect(updateAvailable()).toBe(true);
+  expect(updater.phase).toBe("available");
+  expect(updater.info?.version).toBe("0.2.0");
+  expect(updater.error).toBeNull();
+  expect(updater.promptOpen).toBe(false);
+
+  const newer = { ...SAMPLE_INFO, version: "0.3.0" };
+  checkImpl = async () => ({ status: "available", channel: "stable", info: newer });
+  openUpdatePrompt();
+  expect(updater.promptOpen).toBe(true);
+  await checkInBackground();
+  expect(updater.info?.version).toBe("0.2.0");
+
+  dismissUpdatePrompt();
+  await checkInBackground();
+  expect(updater.info?.version).toBe("0.3.0");
+  expect(updater.promptOpen).toBe(false);
+});
+
+test("定期后台检查按间隔触发且不会弹出更新窗，停止后不再继续触发", async () => {
+  let calls = 0;
+  checkImpl = async () => {
+    calls += 1;
+    return { status: "available", channel: "stable", info: SAMPLE_INFO };
+  };
+
+  const stop = startPeriodicUpdateCheck(25);
+  try {
+    expect(calls).toBe(0);
+    await new Promise((r) => setTimeout(r, 45));
+    expect(calls).toBeGreaterThanOrEqual(1);
+    expect(updateAvailable()).toBe(true);
+    expect(updater.promptOpen).toBe(false);
+  } finally {
+    stop();
+  }
+
+  const afterStop = calls;
+  await new Promise((r) => setTimeout(r, 60));
+  expect(calls).toBe(afterStop);
+});
+
+test("后台检查进行中若手动切换渠道，旧后台结果不会覆盖新渠道状态", async () => {
+  let resolveBg!: (value: unknown) => void;
+  let resolveNightly!: (value: unknown) => void;
+  let calls = 0;
+  checkImpl = () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Promise((resolve) => {
+        resolveBg = resolve;
+      });
+    }
+    return new Promise((resolve) => {
+      resolveNightly = resolve;
+    });
+  };
+
+  const bgTask = checkInBackground();
+  await setUpdateChannel("nightly");
+  expect(updater.channel).toBe("nightly");
+  expect(updater.phase).toBe("checking");
+
+  resolveBg({ status: "available", channel: "stable", info: SAMPLE_INFO });
+  await bgTask;
+  expect(updater.channel).toBe("nightly");
+  expect(updater.phase).toBe("checking");
+  expect(updater.info).toBeNull();
+  expect(updater.promptOpen).toBe(false);
+
+  resolveNightly({ status: "available", channel: "nightly", info: NIGHTLY_INFO });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(updater.channel).toBe("nightly");
+  expect(updater.info?.version).toBe("0.1.1-nightly.20261230.1");
 });

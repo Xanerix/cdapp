@@ -36,10 +36,16 @@ const initial = () => ({
   returnSettings: false,
 });
 
+export const BACKGROUND_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+
 export const [updater, setUpdater] = createStore(initial());
 
 let startupStarted = false;
+let startupInFlight = false;
+let backgroundInFlight = false;
 let stateSeq = 0;
+let lastCheckAt = 0;
+let periodicStop: (() => void) | null = null;
 
 function applyStatus(status: UpdateStatus) {
   switch (status.phase) {
@@ -149,6 +155,8 @@ export async function checkOnStartup(): Promise<void> {
   if (startupStarted) return;
   startupStarted = true;
   if (updater.bootOverlay) return;
+  startupInFlight = true;
+  lastCheckAt = Date.now();
   const seq = stateSeq;
   try {
     const res = await api.updateCheck();
@@ -181,11 +189,115 @@ export async function checkOnStartup(): Promise<void> {
       });
     }
     logUiAnomaly("updater:startup", `启动检查更新失败：${errorText(e)}`);
+  } finally {
+    startupInFlight = false;
   }
+}
+
+export async function checkInBackground(): Promise<void> {
+  if (
+    startupInFlight ||
+    backgroundInFlight ||
+    updater.phase === "checking" ||
+    updater.bootOverlay ||
+    updater.channelBusy ||
+    updater.promptOpen
+  ) {
+    return;
+  }
+  backgroundInFlight = true;
+  lastCheckAt = Date.now();
+  const seq = stateSeq;
+  try {
+    const res = await api.updateCheck();
+    if (seq !== stateSeq || updater.bootOverlay || updater.promptOpen) return;
+    stateSeq += 1;
+    if (res.status === "available") {
+      setUpdater({
+        currentVersion: res.info.currentVersion,
+        channel: res.channel,
+        info: res.info,
+        phase: "available",
+        error: null,
+      });
+    } else {
+      setUpdater({
+        currentVersion: res.currentVersion,
+        channel: res.channel,
+        info: null,
+        phase: "up_to_date",
+        error: null,
+      });
+    }
+  } catch (e) {
+    logUiAnomaly("updater:background", `后台检查更新失败：${errorText(e)}`);
+  } finally {
+    backgroundInFlight = false;
+  }
+}
+
+export function startPeriodicUpdateCheck(intervalMs = BACKGROUND_CHECK_INTERVAL_MS): () => void {
+  periodicStop?.();
+  if (intervalMs <= 0) return () => {};
+  if (lastCheckAt === 0) lastCheckAt = Date.now();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+
+  const clear = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const schedule = () => {
+    clear();
+    if (stopped) return;
+    const elapsed = Date.now() - lastCheckAt;
+    const delay = Math.max(0, intervalMs - elapsed);
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (Date.now() - lastCheckAt < intervalMs) {
+        schedule();
+        return;
+      }
+      void checkInBackground().finally(schedule);
+    }, delay);
+  };
+
+  const onVisibility = () => {
+    if (stopped || typeof document === "undefined" || document.hidden) return;
+    if (Date.now() - lastCheckAt >= intervalMs) {
+      clear();
+      void checkInBackground().finally(schedule);
+    } else if (timer === null) {
+      schedule();
+    }
+  };
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+  schedule();
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clear();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibility);
+    }
+    if (periodicStop === stop) periodicStop = null;
+  };
+  periodicStop = stop;
+  return stop;
 }
 
 export async function checkForUpdate(): Promise<void> {
   if (updater.phase === "checking" || updater.bootOverlay || updater.channelBusy) return;
+  lastCheckAt = Date.now();
   const seq = ++stateSeq;
   setUpdater({ phase: "checking", error: null });
   try {
@@ -303,7 +415,12 @@ export async function openReleasePage(url?: string): Promise<void> {
 }
 
 export function resetUpdaterForTest() {
+  periodicStop?.();
+  periodicStop = null;
   startupStarted = false;
+  startupInFlight = false;
+  backgroundInFlight = false;
+  lastCheckAt = 0;
   stateSeq += 1;
   setUpdater(initial());
 }

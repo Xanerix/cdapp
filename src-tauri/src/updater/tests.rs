@@ -152,3 +152,82 @@ async fn concurrent_check_waits_for_inflight_leader() {
         }
     );
 }
+
+#[cfg(desktop)]
+mod desktop_tests {
+    use std::error::Error as StdError;
+    use std::fmt;
+
+    use tauri_plugin_updater::Error as UpdaterError;
+
+    use super::super::desktop::{format_error_chain, is_retryable_error};
+
+    #[derive(Debug)]
+    struct TestErr {
+        msg: &'static str,
+        inner: Option<Box<TestErr>>,
+    }
+
+    impl fmt::Display for TestErr {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.msg)
+        }
+    }
+
+    impl StdError for TestErr {
+        fn source(&self) -> Option<&(dyn StdError + 'static)> {
+            self.inner
+                .as_deref()
+                .map(|e| e as &(dyn StdError + 'static))
+        }
+    }
+
+    #[test]
+    fn formats_nested_error_chain_and_deduplicates_matching_suffix() {
+        let err = TestErr {
+            msg: "error sending request",
+            inner: Some(Box::new(TestErr {
+                msg: "client error (Connect)",
+                inner: Some(Box::new(TestErr {
+                    msg: "operation timed out",
+                    inner: None,
+                })),
+            })),
+        };
+        assert_eq!(
+            format_error_chain(&err),
+            "error sending request -> client error (Connect) -> operation timed out"
+        );
+
+        let duplicated = TestErr {
+            msg: "outer: inner cause",
+            inner: Some(Box::new(TestErr {
+                msg: "inner cause",
+                inner: None,
+            })),
+        };
+        assert_eq!(format_error_chain(&duplicated), "outer: inner cause");
+    }
+
+    #[test]
+    fn classifies_retryable_and_non_retryable_updater_errors() {
+        assert!(is_retryable_error(&UpdaterError::Network(
+            "Download request failed with status: 502 Bad Gateway".into()
+        )));
+        assert!(is_retryable_error(&UpdaterError::Network(
+            "Download request failed with status: 429 Too Many Requests".into()
+        )));
+        assert!(is_retryable_error(&UpdaterError::Network(
+            "Download request failed with status: 408 Request Timeout".into()
+        )));
+        assert!(!is_retryable_error(&UpdaterError::Network(
+            "Download request failed with status: 404 Not Found".into()
+        )));
+        assert!(!is_retryable_error(&UpdaterError::Network(
+            "Download request failed with status: 403 Forbidden".into()
+        )));
+        assert!(!is_retryable_error(&UpdaterError::ReleaseNotFound));
+        assert!(!is_retryable_error(&UpdaterError::InvalidUpdaterFormat));
+        assert!(!is_retryable_error(&UpdaterError::MissingSignedVersion));
+    }
+}

@@ -26,29 +26,38 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger mirror sync
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Sync GitHub Release to CNB mirror
         env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           IS_PRERELEASE: ${{ github.event.release.prerelease }}
-          SSH_KEY: ${{ secrets.MIRROR_TRIGGER_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.MIRROR_SSH_KNOWN_HOSTS }}
         run: |
-          if [ -z "$SSH_KEY" ] || [ -z "$KNOWN_HOSTS" ]; then
-            echo "Mirror trigger secrets are not configured" >&2
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "CNB_TOKEN secret is not configured" >&2
             exit 1
           fi
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            CHANNEL="${INPUT_CHANNEL:-all}"
-          elif [ "$IS_PRERELEASE" = "true" ]; then
-            CHANNEL="nightly"
-          else
-            CHANNEL="stable"
+          ARGS=(
+            scripts/cnb.ts sync-github
+            --github-repo "$GITHUB_REPO"
+            --event "$EVENT_NAME"
+          )
+          if [ -n "$INPUT_CHANNEL" ]; then
+            ARGS+=(--channel "$INPUT_CHANNEL")
           fi
-          KEY_FILE="$(mktemp)"
-          HOSTS_FILE="$(mktemp)"
-          trap 'rm -f "$KEY_FILE" "$HOSTS_FILE"' EXIT
-          printf '%s\n' "$SSH_KEY" | tr -d '\r' > "$KEY_FILE"
-          chmod 600 "$KEY_FILE"
-          printf '%s\n' "$KNOWN_HOSTS" | tr -d '\r' > "$HOSTS_FILE"
-          ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOSTS_FILE" -i "$KEY_FILE" cd-update@origin-jp.mygo.plus "$CHANNEL"
+          if [ -n "$RELEASE_TAG" ]; then
+            ARGS+=(--release-tag "$RELEASE_TAG")
+          fi
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--is-prerelease true)
+          fi
+          bun "${ARGS[@]}"

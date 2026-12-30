@@ -1,3 +1,4 @@
+use std::error::Error as StdError;
 use std::time::Duration;
 
 use tauri::{AppHandle, Runtime};
@@ -10,13 +11,53 @@ use super::channel::{UpdateChannel, source_label};
 use super::{UpdateInfo, UpdateProgress, format_date, release_url};
 use crate::error::{AppError, AppResult};
 
-const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const TRANSIENT_RETRY_LIMIT: usize = 1;
+const RETRY_BACKOFF: Duration = Duration::from_millis(800);
 
 pub struct PendingUpdate {
     update: Box<Update>,
     source_index: usize,
     endpoints: Vec<Url>,
+}
+
+pub(super) fn format_error_chain(err: &dyn StdError) -> String {
+    let mut out = err.to_string();
+    let mut current = err.source();
+    while let Some(cause) = current {
+        let part = cause.to_string();
+        if !part.is_empty() && !out.ends_with(&part) {
+            out.push_str(" -> ");
+            out.push_str(&part);
+        }
+        current = cause.source();
+    }
+    out
+}
+
+fn is_retryable_network_status(msg: &str) -> bool {
+    let code = msg
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|s| s.len() == 3)
+        .and_then(|s| s.parse::<u16>().ok());
+    code.is_none_or(|status| (500..=599).contains(&status) || matches!(status, 408 | 429))
+}
+
+pub(super) fn is_retryable_error(err: &UpdaterError) -> bool {
+    match err {
+        UpdaterError::Reqwest(req_err) => req_err.status().map_or_else(
+            || {
+                req_err.is_timeout()
+                    || req_err.is_connect()
+                    || req_err.is_request()
+                    || req_err.is_body()
+            },
+            |status| status.is_server_error() || matches!(status.as_u16(), 408 | 429),
+        ),
+        UpdaterError::Network(msg) => is_retryable_network_status(msg),
+        _ => false,
+    }
 }
 
 fn resolve_endpoints(channel: UpdateChannel) -> AppResult<Vec<Url>> {
@@ -121,6 +162,28 @@ fn into_info(update: &Update, channel: UpdateChannel) -> UpdateInfo {
     }
 }
 
+async fn check_with_retry(
+    updater: &Updater,
+    label: &str,
+    endpoint: &Url,
+) -> Result<Option<Update>, UpdaterError> {
+    let mut attempt = 0;
+    loop {
+        match updater.check().await {
+            Ok(res) => return Ok(res),
+            Err(e) if attempt < TRANSIENT_RETRY_LIMIT && is_retryable_error(&e) => {
+                attempt += 1;
+                log::warn!(
+                    "{label}检查更新遇临时网络异常（{endpoint}），准备第 {attempt} 次重试：{}",
+                    format_error_chain(&e)
+                );
+                tokio::time::sleep(RETRY_BACKOFF).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 pub async fn check<R: Runtime>(
     app: &AppHandle<R>,
     channel: UpdateChannel,
@@ -134,17 +197,18 @@ pub async fn check<R: Runtime>(
             Ok(u) => u,
             Err(e) => {
                 log::warn!(
-                    "创建更新器失败（{}，{}，{}）：{e}",
+                    "创建更新器失败（{}，{}，{}）：{}",
                     label,
                     channel.label(),
-                    endpoint
+                    endpoint,
+                    format_error_chain(&e)
                 );
                 last_error = Some(e);
                 continue;
             }
         };
 
-        match updater.check().await {
+        match check_with_retry(&updater, label, endpoint).await {
             Ok(Some(update)) => {
                 let info = into_info(&update, channel);
                 if idx > 0 {
@@ -188,19 +252,22 @@ pub async fn check<R: Runtime>(
                 return Ok(None);
             }
             Err(e) => {
+                let detail = format_error_chain(&e);
                 if idx + 1 < endpoints.len() {
                     log::warn!(
-                        "{}检查更新失败（{}，{}），静默回退下一源：{e}",
+                        "{}检查更新失败（{}，{}），静默回退下一源：{}",
                         label,
                         channel.label(),
-                        endpoint
+                        endpoint,
+                        detail
                     );
                 } else {
                     log::warn!(
-                        "{}检查更新失败（{}，{}）：{e}",
+                        "{}检查更新失败（{}，{}）：{}",
                         label,
                         channel.label(),
-                        endpoint
+                        endpoint,
+                        detail
                     );
                 }
                 last_error = Some(e);
@@ -249,6 +316,35 @@ where
         .await
 }
 
+async fn download_with_retry<F>(
+    source: &Update,
+    label: &str,
+    on_progress: &F,
+) -> Result<Vec<u8>, UpdaterError>
+where
+    F: Fn(&UpdateProgress),
+{
+    let mut attempt = 0;
+    loop {
+        match download_single(source, on_progress).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if attempt < TRANSIENT_RETRY_LIMIT && is_retryable_error(&e) => {
+                attempt += 1;
+                log::warn!(
+                    "{label}下载更新遇临时网络异常，准备第 {attempt} 次重试：{}",
+                    format_error_chain(&e)
+                );
+                tokio::time::sleep(RETRY_BACKOFF).await;
+                on_progress(&UpdateProgress::Downloading {
+                    downloaded: 0,
+                    total: None,
+                });
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 pub async fn download<R: Runtime, F>(
     app: &AppHandle<R>,
     pending: &mut PendingUpdate,
@@ -262,14 +358,15 @@ where
         .get(pending.source_index)
         .map_or("当前源", source_label);
 
-    match download_single(&pending.update, &on_progress).await {
+    match download_with_retry(&pending.update, primary_label, &on_progress).await {
         Ok(bytes) => Ok(bytes),
         Err(first_err) => {
+            let first_detail = format_error_chain(&first_err);
             if pending.source_index + 1 >= pending.endpoints.len() {
-                log::warn!("{primary_label}下载或校验更新失败：{first_err}");
+                log::warn!("{primary_label}下载或校验更新失败：{first_detail}");
                 return Err(map_download_error(&first_err));
             }
-            log::warn!("{primary_label}下载或校验更新失败，静默回退下一源：{first_err}");
+            log::warn!("{primary_label}下载或校验更新失败，静默回退下一源：{first_detail}");
             let expected_version = pending.update.version.clone();
             let mut last_err = map_download_error(&first_err);
 
@@ -279,18 +376,21 @@ where
                 let updater = match build_updater(app, endpoint.clone(), CHECK_TIMEOUT) {
                     Ok(u) => u,
                     Err(e) => {
-                        log::warn!("创建备用源更新器失败（{label}，{endpoint}）：{e}");
+                        log::warn!(
+                            "创建备用源更新器失败（{label}，{endpoint}）：{}",
+                            format_error_chain(&e)
+                        );
                         last_err = map_download_error(&e);
                         continue;
                     }
                 };
-                match updater.check().await {
+                match check_with_retry(&updater, label, endpoint).await {
                     Ok(Some(candidate)) if candidate.version == expected_version => {
                         on_progress(&UpdateProgress::Downloading {
                             downloaded: 0,
                             total: None,
                         });
-                        match download_single(&candidate, &on_progress).await {
+                        match download_with_retry(&candidate, label, &on_progress).await {
                             Ok(bytes) => {
                                 log::info!(
                                     "已通过备用源（{label}）完成更新包下载与校验（v{expected_version}）"
@@ -300,7 +400,10 @@ where
                                 return Ok(bytes);
                             }
                             Err(e) => {
-                                log::warn!("备用源（{label}）下载或校验更新失败：{e}");
+                                log::warn!(
+                                    "备用源（{label}）下载或校验更新失败：{}",
+                                    format_error_chain(&e)
+                                );
                                 last_err = map_download_error(&e);
                             }
                         }
@@ -315,7 +418,10 @@ where
                         log::warn!("备用源（{label}）暂无目标版本（{expected_version}）");
                     }
                     Err(e) => {
-                        log::warn!("备用源（{label}）获取更新清单失败（{endpoint}）：{e}");
+                        log::warn!(
+                            "备用源（{label}）获取更新清单失败（{endpoint}）：{}",
+                            format_error_chain(&e)
+                        );
                     }
                 }
             }
@@ -341,12 +447,12 @@ pub async fn install(
     match run {
         Ok((_, Ok(()))) => Ok(()),
         Ok((update, Err(e))) => {
-            log::warn!("安装更新失败：{e}");
+            log::warn!("安装更新失败：{}", format_error_chain(&e));
             pending.update = update;
             Err((pending, map_install_error(&e)))
         }
         Err(e) => {
-            log::warn!("更新安装任务异常：{e}");
+            log::warn!("更新安装任务异常：{}", format_error_chain(&e));
             pending.update = fallback;
             Err((pending, AppError::Other("安装更新失败".into())))
         }
