@@ -87,15 +87,38 @@ pub(super) async fn login_qr_poll(content: String, state: &Mutex<AppState>) -> A
         s.kook_login_gen
     };
     let (status, token) = auth::qr_poll(&Api::new(None)?, &content).await?;
-    finish_qr_poll_with(
+    if matches!(status, QrStatus::Confirmed { .. }) {
+        // Polling may finish after the user has already left the QR tab.
+        let mut s = lock(state)?;
+        if s.kook_login_gen != generation || s.kook_login_qr.as_ref() != Some(&content) {
+            return Err(AppError::Cancelled);
+        }
+        s.pending_qr_token = token;
+    }
+    Ok(status)
+}
+
+pub(super) async fn login_qr_confirm(content: &str, state: &Mutex<AppState>) -> AppResult<Value> {
+    let (generation, token) = {
+        let mut s = lock(state)?;
+        if s.kook_login_qr.as_deref() != Some(content) {
+            return Err(AppError::Cancelled);
+        }
+        (s.kook_login_gen, s.pending_qr_token.take())
+    };
+    let result = finish_qr_poll_with(
         state,
         generation,
-        status,
+        QrStatus::Confirmed { me: None },
         token,
         |tok| async move { Api::new(Some(tok))?.me().await },
         auth::save_token,
     )
-    .await
+    .await?;
+    match result {
+        QrStatus::Confirmed { me: Some(me) } => Ok(me),
+        _ => Err(AppError::Cancelled),
+    }
 }
 
 pub(super) fn take_platform_voice_on_logout(

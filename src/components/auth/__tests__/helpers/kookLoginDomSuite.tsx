@@ -47,6 +47,7 @@ export async function runKookLoginDomSuite() {
     release("login_qr_poll", { status: "confirmed", me: { id: "stale" } });
     await settle();
     expect(session.me).toBeNull();
+    expect(args("login_qr_confirm")).toHaveLength(0);
 
     enter("#kook-phone", "+86 100-0000-0000");
     expect(input("#kook-phone").value).toBe("10000000000");

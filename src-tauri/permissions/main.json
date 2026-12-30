@@ -45,6 +45,7 @@
           "set_effect_enabled",
           "login_qr_code",
           "login_qr_poll",
+          "login_qr_confirm",
           "login_qr_cancel",
           "kook_send_sms",
           "kook_login_sms",

@@ -36,6 +36,7 @@ pub(crate) fn begin_kook_login(state: &Mutex<AppState>) -> AppResult<u64> {
     }
     s.kook_login_gen = s.kook_login_gen.wrapping_add(1);
     s.kook_login_qr = None;
+    s.pending_qr_token = None;
     Ok(s.kook_login_gen)
 }
 
@@ -53,6 +54,7 @@ pub(crate) fn commit_kook_login(
     }
     save(&token)?;
     s.kook_login_qr = None;
+    s.pending_qr_token = None;
     s.token = Some(token);
     s.gate.me = crate::kook::model::id_str(me.get("id"));
     s.active_platform = Some(crate::platform::Platform::Kook);

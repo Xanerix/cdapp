@@ -59,7 +59,7 @@ export async function runQrLoginDomSuite() {
   pending.length = 0;
   hold.add("login_qr_code");
   hold.add("login_qr_poll");
-  hold.add("me");
+  hold.add("login_qr_confirm");
 
   const [active, setActive] = createSignal(true);
   const confirmingLog: boolean[] = [];
@@ -114,7 +114,7 @@ export async function runQrLoginDomSuite() {
   expect(pane.querySelector(".qr-retry")).not.toBeNull();
 
   release("login_qr_poll", { status: "confirmed" });
-  await waitPending("me");
+  await waitPending("login_qr_confirm");
 
   expect(pane.querySelector(".qr-hint-slot")?.getAttribute("aria-hidden")).toBe("true");
   expect(pane.querySelector(":scope > p.status-text")).toBeNull();
@@ -123,7 +123,7 @@ export async function runQrLoginDomSuite() {
   expect(pane.querySelector(".qr-overlay .status-text")?.textContent).toBe("登录中");
   expect(confirmingLog).toContain(true);
 
-  release("me", { id: "u-me", username: "扫码用户", identify_num: "1001", avatar: "" });
+  release("login_qr_confirm", { id: "u-me", username: "扫码用户", identify_num: "1001", avatar: "" });
   await settle();
   expect(successCount).toBe(1);
   expect(confirmingLog[confirmingLog.length - 1]).toBe(false);

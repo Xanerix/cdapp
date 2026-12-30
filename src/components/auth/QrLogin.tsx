@@ -88,7 +88,18 @@ export default function QrLogin(p: {
           setKookError("");
           setKookStatus("confirmed");
           setConfirming(true);
-          const ok = await loginKookComplete(poll.me);
+          let ok: boolean;
+          try {
+            const me = await api.loginQrConfirm(qr);
+            ok = await loginKookComplete(me);
+          } catch (e) {
+            if (mounted) {
+              setConfirming(false);
+              setKookStatus("failed");
+              setKookError(`登录失败：${errorText(e)}`);
+            }
+            return;
+          }
           if (mounted) setConfirming(false);
           if (!mounted || !p.active() || session.phase !== "login") return;
           if (ok) {

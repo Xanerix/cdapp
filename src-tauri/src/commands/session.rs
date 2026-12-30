@@ -50,11 +50,20 @@ pub async fn login_qr_poll(
 }
 
 #[tauri::command]
+pub async fn login_qr_confirm(
+    content: String,
+    state: State<'_, Mutex<AppState>>,
+) -> AppResult<serde_json::Value> {
+    kook::login_qr_confirm(&content, &state).await
+}
+
+#[tauri::command]
 pub async fn login_qr_cancel(content: String, state: State<'_, Mutex<AppState>>) -> AppResult<()> {
     {
         let mut s = super::lock(&state)?;
         if s.kook_login_qr.as_deref() == Some(content.as_str()) {
             s.kook_login_qr = None;
+            s.pending_qr_token = None;
             s.kook_login_gen = s.kook_login_gen.wrapping_add(1);
         }
     }

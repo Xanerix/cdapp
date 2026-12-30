@@ -25,7 +25,9 @@ async fn changing_method_or_logging_out_invalidates_unfinished_logins() {
     let state = Mutex::new(AppState::default());
     let qr = begin_kook_login(&state).unwrap();
     state.lock().unwrap().kook_login_qr = Some("fixture".to_owned());
+    state.lock().unwrap().pending_qr_token = Some("unconfirmed".into());
     let phone = begin_kook_login(&state).unwrap();
+    assert!(state.lock().unwrap().pending_qr_token.is_none());
     assert!(state.lock().unwrap().kook_login_qr.is_none());
     assert!(check_current(&state, qr).is_err());
     let profile = json!({"id":"me"});

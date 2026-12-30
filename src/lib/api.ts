@@ -282,6 +282,7 @@ export const api = {
   watchPipCurrent: () => invoke<{ generation: number; seq: number } | null>("watch_pip_current"),
   loginQrCode: () => invoke<string>("login_qr_code"),
   loginQrPoll: (content: string) => invoke<QrStatus>("login_qr_poll", { content }),
+  loginQrConfirm: (content: string) => invoke<Raw>("login_qr_confirm", { content }),
   loginQrCancel: (content: string) => invoke<void>("login_qr_cancel", { content }),
   logout: () => invoke<void>("logout"),
   me: (platform?: Platform) => invokePlatform<Raw>(platform, "me"),

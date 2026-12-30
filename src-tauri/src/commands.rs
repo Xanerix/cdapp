@@ -57,6 +57,7 @@ pub struct AppState {
     pub token: Option<String>,
     pub(crate) kook_login_gen: u64,
     pub(crate) kook_login_qr: Option<String>,
+    pub(crate) pending_qr_token: Option<String>,
     pub session_id: Option<String>,
     pub gateway_stop: Option<watch::Sender<bool>>,
     pub gateway_wake: Option<std::sync::Arc<tokio::sync::Notify>>,

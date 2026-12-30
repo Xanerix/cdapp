@@ -237,6 +237,7 @@ pub fn run() {
             commands::set_effect_enabled,
             commands::login_qr_code,
             commands::login_qr_poll,
+            commands::login_qr_confirm,
             commands::login_qr_cancel,
             commands::kook_send_sms,
             commands::kook_login_sms,
