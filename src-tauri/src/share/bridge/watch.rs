@@ -1,7 +1,5 @@
 use std::ffi::{CStr, c_char, c_void};
 
-use tokio::sync::mpsc::UnboundedSender;
-
 use cdapp_rtc_bridge::RawWatch;
 use cdapp_rtc_bridge::agora::ffi as agora_ffi;
 use cdapp_rtc_bridge::volc::ffi as volc_ffi;
@@ -13,6 +11,7 @@ use super::types::{BridgeError, check, cstr};
 pub enum WatchEvent {
     RoomState(i32),
     PeersReset,
+    Reconnecting,
     Published,
     Unpublished(i32),
     TokenWillExpire,
@@ -57,6 +56,7 @@ pub(super) fn watch_event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<W
         6 => WatchEvent::Ended,
         7 => WatchEvent::Paused(a != 0),
         8 => WatchEvent::PeersReset,
+        9 => WatchEvent::Reconnecting,
         _ => return None,
     })
 }
@@ -71,7 +71,7 @@ pub struct Frame<'a> {
 }
 
 pub struct WatchSink {
-    pub events: UnboundedSender<WatchEvent>,
+    pub event: Box<dyn Fn(WatchEvent) + Send + Sync>,
     pub frame: Box<dyn Fn(&Frame<'_>) + Send + Sync>,
 }
 
@@ -81,7 +81,7 @@ unsafe extern "C" fn on_watch_event(user: *mut c_void, kind: i32, a: i32, b: i32
     }
     let sink = unsafe { &*user.cast::<WatchSink>() };
     if let Some(e) = watch_event(kind, a, b, c, d) {
-        let _ = sink.events.send(e);
+        (sink.event)(e);
     }
 }
 
@@ -101,7 +101,7 @@ unsafe extern "C" fn on_watch_peer(user: *mut c_void, joined: i32, uid: *const c
     } else {
         WatchEvent::PeerLeft(s)
     };
-    let _ = sink.events.send(ev);
+    (sink.event)(ev);
 }
 
 unsafe extern "C" fn on_watch_data(
@@ -120,9 +120,7 @@ unsafe extern "C" fn on_watch_data(
     }
     let sink = unsafe { &*user.cast::<WatchSink>() };
     let bytes = unsafe { std::slice::from_raw_parts(data, n) }.to_vec();
-    let _ = sink
-        .events
-        .send(WatchEvent::DataStream { uid, data: bytes });
+    (sink.event)(WatchEvent::DataStream { uid, data: bytes });
 }
 
 #[allow(clippy::too_many_arguments)]

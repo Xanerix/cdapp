@@ -36,6 +36,7 @@ mod ffi_types {
         pub frame_rate: i32,
         pub max_kbps: i32,
         pub audio: i32,
+        pub window_owner: u32,
     }
 
     #[repr(C)]

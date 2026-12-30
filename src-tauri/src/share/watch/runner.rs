@@ -1,17 +1,13 @@
 use std::sync::Arc;
-use std::sync::mpsc::TrySendError;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::bridge::{Frame, Vendor, Watch, WatchEvent, WatchParams, WatchSink};
+use super::super::bridge::{Vendor, Watch, WatchEvent, WatchParams, WatchSink};
 use super::super::signaling::ShareSignaling;
 use super::super::viewers::{OOPZ_JOIN_RETRY_INTERVAL, ViewerResolver};
-use super::frames::{Frames, Gate, forwarder, pack};
-use super::pacing::{
-    REFRESH_EVERY, Why, call, check_key_later, key_overdue, own_vendor, rearm, renew, request_key,
-    until,
-};
+use super::frames::{Frames, Gate, forwarder};
+use super::pacing::{KeyCheck, REFRESH_EVERY, Why, call, own_vendor, renew, request_key, until};
 use super::viewers::{
     WatchViewers, on_peers_reset, on_rejoin_outcome, on_watch_data_stream, on_watch_peer,
     on_watch_room_ready, retire_watch,
@@ -33,6 +29,7 @@ pub(super) async fn run(
     volume: &Volume,
     voice: super::super::push::VoiceEnded,
     mut rebuilt: super::super::push::Rebuilt,
+    mut player: Option<super::player::Player>,
 ) -> AppResult<()> {
     use futures_util::FutureExt;
     let mut voice = voice.fuse();
@@ -53,6 +50,7 @@ pub(super) async fn run(
                 &mut voice,
                 &mut held,
                 &mut leave_payload,
+                player.take(),
             ),
         )
         .await;
@@ -90,9 +88,10 @@ async fn watch_once(
     voice: &mut super::super::push::Voice,
     held: &mut Option<Watch>,
     leave_payload: &mut Option<Vec<u8>>,
+    player: Option<super::player::Player>,
 ) -> AppResult<()> {
     let own = req.own();
-    let cred = if own {
+    let mut cred = if own {
         None
     } else {
         let c = super::super::push::until_voice_ends(
@@ -116,6 +115,16 @@ async fn watch_once(
         Some(c) => c.vendor,
         None => own_vendor(super::super::push::live_vendor())?,
     };
+    if let (Some(mut player), Some(grant)) = (player, cred.as_mut())
+        && vendor == Vendor::Volc
+    {
+        super::super::push::until_voice_ends(
+            voice,
+            player.receive(req, grant, state, volume, control, signaling),
+        )
+        .await?;
+        log::info!("切回火山原生屏幕共享接收");
+    }
     let mut resolver = ViewerResolver::default();
     let mut viewers = WatchViewers::new(signaling.as_ref(), req, cred.as_ref());
     if own {
@@ -123,32 +132,27 @@ async fn watch_once(
     } else {
         log::info!("观看厂商：{vendor:?}");
     }
-    let (need_key_tx, mut need_key) = mpsc::unbounded_channel::<()>();
+    let (need_key_tx, mut need_key) = mpsc::unbounded_channel();
     let replay = own && vendor == Vendor::Volc;
+    let remote_agora = !own && vendor == Vendor::Agora;
     frames.cache(replay);
-    let gate = std::sync::Arc::new(Gate::new());
-    let (queue, forward) = forwarder(frames, need_key_tx.clone());
+    let gate = Arc::new(Gate::new());
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    let (on_frame, forward) = forwarder(frames, gate.clone(), need_key_tx, seen_tx);
+    let (tx, mut events) = mpsc::unbounded_channel();
     let g = gate.clone();
-    let (seen_tx, mut seen) = mpsc::unbounded_channel::<()>();
-    let on_frame = move |f: &Frame<'_>| {
-        let (pass, first) = g.pass(f.key);
-        if !pass {
-            return;
-        }
-        if first {
-            let _ = seen_tx.send(());
-        }
-        if let Err(TrySendError::Full(_)) = queue.try_send(pack(f)) {
-            g.need_key();
-            let _ = need_key_tx.send(());
+    let on_event = move |event| {
+        if remote_agora {
+            g.agora_event(event, &tx);
+        } else {
+            let _ = tx.send(event);
         }
     };
-    let (tx, mut events) = mpsc::unbounded_channel();
     let r = req.clone();
     let level = volume.load(std::sync::atomic::Ordering::Relaxed);
     let start = super::super::start::native(move || {
         let sink = WatchSink {
-            events: tx,
+            event: Box::new(on_event),
             frame: Box::new(on_frame),
         };
         let Some(c) = cred else {
@@ -181,14 +185,16 @@ async fn watch_once(
         let mut refresh = tokio::time::interval(REFRESH_EVERY);
         refresh.tick().await;
         let mut last_key: Option<tokio::time::Instant> = None;
-        let mut retry: Option<tokio::time::Instant> = None;
+        let mut retry = KeyCheck::default();
         let mut oopz_retry: Option<tokio::time::Instant> = None;
         let mut paused = false;
-        let mut waiting = false;
-        let wait = |waiting: &mut bool| {
-            *waiting = true;
-            gate.want_frame(true);
-            state(WatchState::Waiting);
+        let mut subscribed = false;
+        let show_ready = || {
+            state(if gate.playing() {
+                WatchState::Playing
+            } else {
+                WatchState::Waiting
+            });
         };
         loop {
             tokio::select! {
@@ -198,16 +204,21 @@ async fn watch_once(
                 (list, limit) = resolver.next() => {
                     state(WatchState::Viewers { viewers: list, limit });
                 }
-                Some(()) = seen.recv() => {
-                    if waiting && !paused {
-                        waiting = false;
-                        log::info!("等待中收到画面，恢复播放");
-                        state(WatchState::Playing);
+                Some(id) = seen.recv() => {
+                    if gate.current(id) {
+                        subscribed = true;
+                        if !paused {
+                            state(WatchState::Playing);
+                        }
                     }
                 }
                 c = control.recv() => match c {
+                    Some(Control::Player(_)) => {}
                     Some(Control::KeyFrame) => {
                         gate.need_key();
+                        if !gate.waiting() {
+                            continue;
+                        }
                         let res = request_key(held, &mut last_key, Why::Decoder).await;
                         on_rejoin_outcome(
                             res.rejoin,
@@ -219,7 +230,7 @@ async fn watch_once(
                             signaling,
                             state,
                         );
-                        retry = res.retry_at.or(retry);
+                        retry.defer(&gate, res.retry_at);
                     }
                     Some(Control::Redirected { complete }) => {
                         if paused {
@@ -246,9 +257,12 @@ async fn watch_once(
                     }
                     None => std::future::pending::<()>().await,
                 },
-                Some(()) = need_key.recv() => {
+                Some(id) = need_key.recv() => {
                     if forward.is_finished() {
                         return Err(AppError::Other("画面已无法送达界面".into()));
+                    }
+                    if gate.pending() != Some(id) {
+                        continue;
                     }
                     let res = request_key(held, &mut last_key, Why::Dropped).await;
                     on_rejoin_outcome(
@@ -261,11 +275,10 @@ async fn watch_once(
                         signaling,
                         state,
                     );
-                    retry = res.retry_at.or(retry);
+                    retry.defer(&gate, res.retry_at);
                 }
-                () = until(retry) => {
-                    retry = None;
-                    if key_overdue(&gate, paused, waiting) {
+                () = until(retry.deadline()) => {
+                    if retry.take(&gate, paused, subscribed) {
                         let res = request_key(held, &mut last_key, Why::Dropped).await;
                         on_rejoin_outcome(
                             res.rejoin,
@@ -277,7 +290,7 @@ async fn watch_once(
                             signaling,
                             state,
                         );
-                        retry = res.retry_at;
+                        retry.defer(&gate, res.retry_at);
                     }
                 }
                 () = until(oopz_retry) => {
@@ -301,8 +314,8 @@ async fn watch_once(
                         }
                         if !joined {
                             joined = true;
-                            log::info!("已进入分享房间，等待画面");
-                            wait(&mut waiting);
+                            log::info!("已进入分享房间");
+                            show_ready();
                         }
                         on_watch_room_ready(
                             &mut viewers,
@@ -335,12 +348,24 @@ async fn watch_once(
                         }
                     }
                     Some(WatchEvent::RoomState(_)) => {}
+                    Some(WatchEvent::Reconnecting) => {
+                        subscribed = false;
+                        if joined && !paused {
+                            show_ready();
+                        }
+                    }
                     Some(WatchEvent::Published) => {
+                        subscribed = true;
+                        if remote_agora {
+                            if !paused {
+                                show_ready();
+                            }
+                            retry.schedule(&gate, tokio::time::Instant::now());
+                            continue;
+                        }
                         gate.need_key();
                         call(held, Watch::subscribe).await?;
                         log::info!("分享者发布屏幕流，已订阅");
-                        waiting = false;
-                        gate.want_frame(false);
                         state(WatchState::Playing);
                         let res = request_key(held, &mut last_key, Why::Subscribed).await;
                         on_rejoin_outcome(
@@ -353,13 +378,16 @@ async fn watch_once(
                             signaling,
                             state,
                         );
-                        retry = check_key_later(retry, tokio::time::Instant::now());
+                        retry.schedule(&gate, tokio::time::Instant::now());
                     }
                     Some(WatchEvent::Unpublished(reason)) => {
                         log::info!("分享者取消发布屏幕流：{reason}");
-                        gate.need_key();
+                        subscribed = false;
+                        if !remote_agora {
+                            gate.need_key();
+                        }
                         if joined && !paused {
-                            wait(&mut waiting);
+                            show_ready();
                         }
                     }
                     Some(WatchEvent::Paused(p)) => {
@@ -368,8 +396,10 @@ async fn watch_once(
                             log::info!("分享者{}屏幕共享", if p { "暂停了" } else { "恢复了" });
                             state(WatchState::Paused { paused: p });
                         }
-                        rearm(&gate, paused, waiting);
                         if !p {
+                            if gate.playing() {
+                                state(WatchState::Playing);
+                            }
                             let res = request_key(held, &mut last_key, Why::Resumed).await;
                             on_rejoin_outcome(
                                 res.rejoin,
@@ -381,7 +411,7 @@ async fn watch_once(
                                 signaling,
                                 state,
                             );
-                            retry = check_key_later(retry, tokio::time::Instant::now());
+                            retry.schedule(&gate, tokio::time::Instant::now());
                         }
                     }
                     Some(WatchEvent::TokenWillExpire) => renew(signaling.as_ref(), req, held).await?,

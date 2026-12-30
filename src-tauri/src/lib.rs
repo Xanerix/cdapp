@@ -97,6 +97,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(prevent_default());
+    #[cfg(windows)]
+    let builder = share::volc_player::protocol(builder);
     #[cfg(desktop)]
     let builder = builder.on_page_load(|webview, payload| {
         if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
@@ -213,6 +215,8 @@ pub fn run() {
             commands::share_update,
             #[cfg(windows)]
             commands::watch_start,
+            #[cfg(windows)]
+            commands::watch_player_event,
             #[cfg(windows)]
             commands::watch_stop,
             #[cfg(windows)]

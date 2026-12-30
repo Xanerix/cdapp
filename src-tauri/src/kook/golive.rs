@@ -137,21 +137,30 @@ impl Api {
     ///
     /// 不在语音中为 40000，无连接权限为 HTTP 403，厂商未知或凭据缺失时返回错误。
     pub async fn go_live_watch(&self, channel_id: &str, liver: &str) -> AppResult<Watch> {
-        let v = self
-            .post(
-                "/api/v3/gateway/go-live",
-                &json!({
-                    "support_agora": true,
-                    "support_volc": true,
-                    "ip_discovery": [],
-                    "role": "audience",
-                    "channel_id": channel_id,
-                    "live_user_id": liver,
-                    "resolution": 720,
-                    "frame_rate": 30,
-                }),
-            )
-            .await?;
+        let body = json!({
+            "support_agora": true,
+            "support_volc": true,
+            "ip_discovery": [],
+            "role": "audience",
+            "channel_id": channel_id,
+            "live_user_id": liver,
+            "resolution": 720,
+            "frame_rate": 30,
+        });
+        let request = || self.post("/api/v3/gateway/go-live", &body);
+        let deadline = tokio::time::Instant::now() + super::api::REQUEST_TIMEOUT;
+        let v = match request().await {
+            Err(AppError::Http(e))
+                if e.status().is_none()
+                    && (e.is_connect() || e.is_request() || e.is_body() || e.is_timeout())
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::timeout_at(deadline, request())
+                    .await
+                    .unwrap_or(Err(AppError::Http(e)))?
+            }
+            other => other?,
+        };
         parse_watch(&v)
     }
 
@@ -201,6 +210,10 @@ impl Api {
 
 #[async_trait::async_trait]
 impl ShareSignaling for Api {
+    fn custom_window_track(&self) -> bool {
+        true
+    }
+
     async fn start_live(
         &self,
         channel_id: &str,

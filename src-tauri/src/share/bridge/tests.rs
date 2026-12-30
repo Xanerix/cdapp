@@ -58,7 +58,8 @@ fn maps_watch_events() {
     assert_eq!(watch_event(7, 1, 0, 0, 0), Some(WatchEvent::Paused(true)));
     assert_eq!(watch_event(7, 0, 0, 0, 0), Some(WatchEvent::Paused(false)));
     assert_eq!(watch_event(8, 0, 0, 0, 0), Some(WatchEvent::PeersReset));
-    assert_eq!(watch_event(9, 0, 0, 0, 0), None);
+    assert_eq!(watch_event(9, 0, 0, 0, 0), Some(WatchEvent::Reconnecting));
+    assert_eq!(watch_event(10, 0, 0, 0, 0), None);
     assert_eq!(check(ERR_SUBSCRIBE, -2), Err(BridgeError::Subscribe(-2)));
 }
 

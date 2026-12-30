@@ -1,5 +1,11 @@
 fn main() {
     println!("cargo:rerun-if-changed=permissions");
+    println!("cargo:rustc-check-cfg=cfg(volc_web)");
+    let player = std::path::Path::new("../node_modules/@volcengine/rtc");
+    println!("cargo:rerun-if-changed={}", player.display());
+    if player.join("index.min.js").is_file() && player.join("LICENSE").is_file() {
+        println!("cargo:rustc-cfg=volc_web");
+    }
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().permissions_path_pattern("./permissions/*.json"),
     ))

@@ -129,6 +129,7 @@ pub struct LiveParams<'a> {
     pub frame_rate: u32,
     pub max_kbps: u32,
     pub audio: bool,
+    pub window_owner: u32,
 }
 
 pub struct Live {
@@ -159,6 +160,7 @@ impl Live {
             frame_rate: int(p.frame_rate),
             max_kbps: int(p.max_kbps),
             audio: i32::from(p.audio),
+            window_owner: p.window_owner,
         };
         let sender = Box::into_raw(Box::new(events));
         let mut sdk = 0i32;

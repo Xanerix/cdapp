@@ -50,6 +50,7 @@ enum {
     SHARE_WEV_ENDED = 6,
     SHARE_WEV_PAUSED = 7,
     SHARE_WEV_PEERS_RESET = 8,
+    SHARE_WEV_RECONNECTING = 9,
 };
 
 enum {

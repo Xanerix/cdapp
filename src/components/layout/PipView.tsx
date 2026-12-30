@@ -5,7 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import Undo2 from "lucide-solid/icons/undo-2";
 import { api, type WatchEvent } from "../../lib/api";
 import { ScreenDecoder } from "../../lib/screenDecoder";
-import { notifyMain } from "../../lib/pip";
+import { notifyMain, pipFrames } from "../../lib/pip";
 import { TipLayer } from "../common/Tip";
 
 export default function PipView() {
@@ -21,9 +21,11 @@ export default function PipView() {
   };
 
   onMount(() => {
+    let surface: BroadcastChannel | undefined;
     let dec: ScreenDecoder | null = null;
     let off: Promise<() => void> | null = null;
     onCleanup(() => {
+      surface?.close();
       dec?.close();
       void off?.then((f) => f());
     });
@@ -43,7 +45,34 @@ export default function PipView() {
       dec = d;
       d.attach(canvas);
       const ch = new Channel<ArrayBuffer>();
-      ch.onmessage = (buf) => d.push(buf);
+      ch.onmessage = (buf) => {
+        surface?.close();
+        surface = undefined;
+        d.push(buf);
+      };
+      if (typeof BroadcastChannel !== "undefined") {
+        const channel = surface = pipFrames(generation, cur.seq);
+        channel.onmessage = ({ data }) => {
+          if (!(data instanceof ImageBitmap)) return;
+          try {
+            if (surface !== channel) return;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return channel.postMessage("failed");
+            if (canvas.width !== data.width || canvas.height !== data.height || waiting()) {
+              canvas.width = data.width;
+              canvas.height = data.height;
+              void api.watchPipRatio(data.width, data.height).catch(() => {});
+            }
+            ctx.drawImage(data, 0, 0);
+            setWaiting(false);
+            channel.postMessage("presented");
+          } catch {
+            channel.postMessage("failed");
+          } finally {
+            data.close();
+          }
+        };
+      }
       off = listen<{ generation: number; state: WatchEvent }>("watch://event", ({ payload }) => {
         if (payload.generation !== generation) return;
         if (payload.state.kind === "ended") close();

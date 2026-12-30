@@ -13,6 +13,8 @@ pub mod signaling;
 pub mod source;
 pub mod viewers;
 #[cfg(windows)]
+pub(crate) mod volc_player;
+#[cfg(windows)]
 pub mod volc_sdk;
 #[cfg(windows)]
 pub mod watch;
