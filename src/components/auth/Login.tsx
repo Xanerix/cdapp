@@ -2,6 +2,7 @@ import { Show, createSignal, onCleanup, onMount } from "solid-js";
 import ChevronLeft from "lucide-solid/icons/chevron-left";
 import { enterWorkspace, session, setSession } from "../../stores/session";
 import LoginOverview, { type OverviewRefs } from "./LoginOverview";
+import KookLogin from "./KookLogin";
 import OopzLogin, { createOopzCtrl } from "./OopzLogin";
 import QrLogin from "./QrLogin";
 
@@ -137,10 +138,18 @@ export default function Login() {
                 when={focusTarget() === "kook"}
                 fallback={<OopzLogin ctrl={oopz} />}
               >
-                <QrLogin
-                  active={() => view() === "focus" && focusTarget() === "kook"}
+                <KookLogin
                   onConfirming={setKookConfirming}
                   onSuccess={onPlatformSuccess}
+                  scan={{
+                    label: "扫码登录",
+                    busy: kookConfirming,
+                    render: () => <QrLogin
+                      active={() => view() === "focus" && focusTarget() === "kook"}
+                      onConfirming={setKookConfirming}
+                      onSuccess={onPlatformSuccess}
+                    />,
+                  }}
                 />
               </Show>
             </div>
