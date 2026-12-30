@@ -1,11 +1,12 @@
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::sync_channel;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::mpsc;
 
-use super::super::bridge::Frame;
+use super::super::bridge::{Frame, WatchEvent};
 use super::FrameSink;
 
-const QUEUE: usize = 60;
+pub(super) const QUEUE: usize = 60;
 pub(super) const GOP_LIMIT: usize = 16 << 20;
 
 pub(super) fn pack(f: &Frame<'_>) -> Vec<u8> {
@@ -154,64 +155,174 @@ impl Frames {
     }
 }
 
-pub(super) struct Gate {
-    waiting_key: std::sync::atomic::AtomicBool,
-    want_frame: std::sync::atomic::AtomicBool,
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    NeedKey,
+    Queued,
+    Playing,
+    Offline,
+    Rejoining,
 }
+
+#[derive(Default)]
+struct Stream {
+    phase: Phase,
+    generation: u64,
+}
+
+impl Stream {
+    fn reset(&mut self, phase: Phase) {
+        self.generation = self.generation.wrapping_add(1);
+        self.phase = phase;
+    }
+}
+
+pub(super) struct Gate(Mutex<Stream>);
 
 impl Gate {
     pub(super) fn new() -> Self {
-        Self {
-            waiting_key: std::sync::atomic::AtomicBool::new(true),
-            want_frame: std::sync::atomic::AtomicBool::new(false),
+        Self(Mutex::default())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Stream> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn agora_event(
+        &self,
+        event: WatchEvent,
+        events: &mpsc::UnboundedSender<WatchEvent>,
+    ) {
+        let mut s = self.lock();
+        match event {
+            WatchEvent::Published if s.phase == Phase::Offline => s.phase = Phase::NeedKey,
+            WatchEvent::Unpublished(_) if s.phase != Phase::Rejoining => s.reset(Phase::Offline),
+            WatchEvent::PeersReset | WatchEvent::Reconnecting => s.reset(Phase::Rejoining),
+            WatchEvent::RoomState(0) if s.phase == Phase::Rejoining => s.phase = Phase::NeedKey,
+            _ => {}
         }
+        let _ = events.send(event);
     }
 
     pub(super) fn need_key(&self) {
-        self.waiting_key
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    pub(super) fn want_frame(&self, on: bool) {
-        self.want_frame
-            .store(on, std::sync::atomic::Ordering::Relaxed);
+        let mut s = self.lock();
+        if matches!(s.phase, Phase::Queued | Phase::Playing) {
+            s.reset(Phase::NeedKey);
+        }
     }
 
     pub(super) fn waiting(&self) -> bool {
-        self.waiting_key.load(std::sync::atomic::Ordering::Relaxed)
+        self.pending().is_some()
     }
 
-    pub(super) fn pass(&self, key: bool) -> (bool, bool) {
-        use std::sync::atomic::Ordering;
-        if self.waiting_key.load(Ordering::Relaxed) {
-            if !key {
-                return (false, false);
-            }
-            self.waiting_key.store(false, Ordering::Relaxed);
+    pub(super) fn pending(&self) -> Option<u64> {
+        let s = self.lock();
+        (s.phase == Phase::NeedKey).then_some(s.generation)
+    }
+
+    pub(super) fn playing(&self) -> bool {
+        self.lock().phase == Phase::Playing
+    }
+
+    pub(super) fn current(&self, generation: u64) -> bool {
+        let s = self.lock();
+        s.generation == generation && matches!(s.phase, Phase::Queued | Phase::Playing)
+    }
+
+    fn enqueue(&self, key: bool, send: impl FnOnce(u64) -> bool) -> Result<(), u64> {
+        let mut s = self.lock();
+        match s.phase {
+            Phase::Queued | Phase::Playing => {}
+            Phase::NeedKey if key => {}
+            _ => return Ok(()),
         }
-        (true, self.want_frame.swap(false, Ordering::Relaxed))
+        if !send(s.generation) {
+            s.reset(Phase::NeedKey);
+            return Err(s.generation);
+        }
+        if s.phase == Phase::NeedKey {
+            s.phase = Phase::Queued;
+        }
+        Ok(())
+    }
+
+    fn delivered(&self, generation: u64) -> bool {
+        let mut s = self.lock();
+        if s.generation != generation || s.phase != Phase::Queued {
+            return false;
+        }
+        s.phase = Phase::Playing;
+        true
+    }
+
+    fn failed(&self, generation: u64) -> Option<u64> {
+        let mut s = self.lock();
+        if s.generation != generation {
+            return None;
+        }
+        s.reset(Phase::NeedKey);
+        Some(s.generation)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pass(&self, key: bool) -> (bool, bool) {
+        let mut accepted = None;
+        self.enqueue(key, |id| {
+            accepted = Some(id);
+            true
+        })
+        .unwrap();
+        (
+            accepted.is_some(),
+            accepted.is_some_and(|id| self.delivered(id)),
+        )
     }
 }
 
 pub(super) fn forwarder(
     frames: Frames,
-    need_key: mpsc::UnboundedSender<()>,
-) -> (SyncSender<Vec<u8>>, std::thread::JoinHandle<()>) {
-    let (tx, rx) = sync_channel::<Vec<u8>>(QUEUE);
+    gate: Arc<Gate>,
+    need_key: mpsc::UnboundedSender<u64>,
+    seen: mpsc::UnboundedSender<u64>,
+) -> (
+    impl Fn(&Frame<'_>) + Send + Sync,
+    std::thread::JoinHandle<()>,
+) {
+    let (tx, rx) = sync_channel::<(u64, Vec<u8>)>(QUEUE);
+    let input = gate.clone();
+    let retry = need_key.clone();
+    let on_frame = move |f: &Frame<'_>| {
+        if let Err(id) = input.enqueue(f.key, |id| tx.try_send((id, pack(f))).is_ok()) {
+            let _ = retry.send(id);
+        }
+    };
     let handle = std::thread::spawn(move || {
         let mut failing = false;
-        for msg in rx {
+        for (id, msg) in rx {
+            if !gate.current(id) {
+                continue;
+            }
             match frames.send(msg) {
-                Ok(()) => failing = false,
+                Ok(()) => {
+                    failing = false;
+                    if gate.delivered(id) {
+                        let _ = seen.send(id);
+                    }
+                }
                 Err(e) => {
                     if !failing {
                         log::warn!("屏幕共享画面发送失败：{e}");
                         failing = true;
                     }
-                    let _ = need_key.send(());
+                    if let Some(next) = gate.failed(id) {
+                        let _ = need_key.send(next);
+                    }
                 }
             }
         }
     });
-    (tx, handle)
+    (on_frame, handle)
 }

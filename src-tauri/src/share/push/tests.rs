@@ -295,7 +295,7 @@ impl super::super::signaling::ShareSignaling for DelayedViewerSignaling {
         _: &str,
         _: &str,
         _: super::super::signaling::Tier,
-    ) -> AppResult<u64> {
+    ) -> AppResult<super::super::signaling::LiveEncoding> {
         Err(AppError::Other("unused".into()))
     }
 

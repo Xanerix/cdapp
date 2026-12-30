@@ -152,15 +152,32 @@ pub async fn watch_start(
     liver: String,
     volume: u16,
     frames: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+    player: Option<tauri::ipc::JavaScriptChannelId>,
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
     voice: State<'_, VoiceState>,
     watch: State<'_, WatchState>,
 ) -> AppResult<u64> {
+    let player = player.map(|id| id.channel_on(webview));
     watch::start(
-        channel_id, liver, volume, frames, app, &state, &voice, &watch,
+        channel_id, liver, volume, frames, player, app, &state, &voice, &watch,
     )
     .await
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn watch_player_event(
+    generation: u64,
+    event: crate::share::watch::PlayerEvent,
+    watch: State<'_, WatchState>,
+) -> AppResult<()> {
+    let slot = watch.0.lock().await;
+    if let Some(session) = slot.session.as_ref().filter(|s| s.generation == generation) {
+        session.player_event(event);
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

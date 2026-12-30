@@ -8,6 +8,8 @@ use cdapp_rtc_bridge::volc::ffi as volc_ffi;
 
 use super::Vendor;
 use super::types::{BridgeError, SourceKind, check, cstr, int};
+use crate::share::fit;
+use crate::share::signaling::{LiveEncoding, Simulcast};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -129,6 +131,7 @@ pub struct LiveParams<'a> {
     pub frame_rate: u32,
     pub max_kbps: u32,
     pub audio: bool,
+    pub window_owner: u32,
 }
 
 pub struct Live {
@@ -137,6 +140,30 @@ pub struct Live {
 }
 
 unsafe impl Send for Live {}
+
+pub(super) fn secondary_layer(
+    size: (u32, u32),
+    fps: u32,
+    encoding: LiveEncoding,
+) -> Option<agora_ffi::RawVideoLayer> {
+    match encoding.simulcast {
+        Simulcast::SdkDefault => None,
+        Simulcast::Disabled => Some(agora_ffi::RawVideoLayer::default()),
+        Simulcast::Auto {
+            resolution,
+            frame_rate,
+            bitrate,
+        } => {
+            let (width, height) = fit::fit(resolution, size);
+            Some(agora_ffi::RawVideoLayer {
+                width: int(width),
+                height: int(height),
+                frame_rate: int(frame_rate.min(fps)),
+                kbps: int(fit::kbps(bitrate.min(encoding.max_bitrate))),
+            })
+        }
+    }
+}
 
 impl Live {
     #[allow(clippy::missing_errors_doc)]
@@ -159,6 +186,7 @@ impl Live {
             frame_rate: int(p.frame_rate),
             max_kbps: int(p.max_kbps),
             audio: i32::from(p.audio),
+            window_owner: p.window_owner,
         };
         let sender = Box::into_raw(Box::new(events));
         let mut sdk = 0i32;
@@ -208,24 +236,31 @@ impl Live {
     #[allow(clippy::missing_errors_doc)]
     pub fn encoder(
         &self,
-        width: u32,
-        height: u32,
+        size: (u32, u32),
         frame_rate: u32,
-        max_kbps: u32,
+        encoding: LiveEncoding,
     ) -> Result<(), BridgeError> {
         let mut sdk = 0i32;
-        let f = match self.vendor {
-            Vendor::Volc => volc_ffi::volc_encoder,
-            Vendor::Agora => agora_ffi::agora_encoder,
-        };
+        let (width, height) = (int(size.0), int(size.1));
+        let fps = int(frame_rate);
+        let kbps = int(fit::kbps(encoding.max_bitrate));
         let rc = unsafe {
-            f(
-                int(width),
-                int(height),
-                int(frame_rate),
-                int(max_kbps),
-                &raw mut sdk,
-            )
+            match self.vendor {
+                Vendor::Volc => volc_ffi::volc_encoder(width, height, fps, kbps, &raw mut sdk),
+                Vendor::Agora => {
+                    let secondary = secondary_layer(size, frame_rate, encoding);
+                    agora_ffi::agora_encoder(
+                        width,
+                        height,
+                        fps,
+                        kbps,
+                        secondary
+                            .as_ref()
+                            .map_or(std::ptr::null(), std::ptr::from_ref),
+                        &raw mut sdk,
+                    )
+                }
+            }
         };
         check(rc, sdk)
     }

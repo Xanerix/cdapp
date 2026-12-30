@@ -38,6 +38,14 @@ bool parse_uid(const char* s, agora::rtc::uid_t* out);
 int32_t ensure_engine(const char* app_id, int* raw);
 void release_if_idle();
 
+inline bool is_screen(agora::rtc::VIDEO_SOURCE_TYPE source) {
+    return source == agora::rtc::VIDEO_SOURCE_SCREEN_PRIMARY || source == agora::rtc::VIDEO_SOURCE_CUSTOM;
+}
+
+int32_t start_preview(volc_event_fn cb, volc_frame_fn frame, void* user, bool paused, int& raw);
+void pause_preview(bool paused);
+void stop_preview(bool notify);
+
 agora::rtc::IRtcEngineEventHandler* init_handler();
 agora::media::IVideoEncodedFrameObserver* encoded_observer();
 

@@ -1,6 +1,7 @@
 import { emit } from "@tauri-apps/api/event";
 
 export const PIP_EVENT = "watch://pip";
+export const pipFrames = (generation: number, seq: number) => new BroadcastChannel(`cdapp:screen:${generation}:${seq}`);
 export type PipMessage = { generation: number; seq: number; action: "back" | "ready" };
 
 export function notifyMain(generation: number, seq: number, action: PipMessage["action"]) {

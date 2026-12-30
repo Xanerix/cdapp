@@ -7,9 +7,12 @@ use super::signaling::{ShareSignaling, ViewerInfo};
 
 mod frames;
 mod pacing;
+mod player;
 mod runner;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_frames;
 #[cfg(test)]
 mod tests_signaling;
 #[cfg(test)]
@@ -17,6 +20,7 @@ mod tests_viewers;
 mod viewers;
 
 pub use self::frames::Frames;
+pub(crate) use self::player::{PlayerCommand, PlayerEvent, PlayerSink};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(
@@ -64,6 +68,7 @@ impl Request {
 }
 
 enum Control {
+    Player(PlayerEvent),
     KeyFrame,
     Redirected { complete: bool },
     Volume,
@@ -92,6 +97,26 @@ impl Session {
         voice: super::push::VoiceEnded,
         rebuilt: super::push::Rebuilt,
     ) -> Self {
+        Self::with_player(
+            signaling,
+            req,
+            generation,
+            state,
+            (frames, None),
+            voice,
+            rebuilt,
+        )
+    }
+
+    pub(crate) fn with_player(
+        signaling: Arc<dyn ShareSignaling>,
+        req: Request,
+        generation: u64,
+        state: StateSink,
+        (frames, player): (FrameSink, Option<PlayerSink>),
+        voice: super::push::VoiceEnded,
+        rebuilt: super::push::Rebuilt,
+    ) -> Self {
         let (stop, stop_rx) = oneshot::channel();
         let (control, control_rx) = mpsc::unbounded_channel();
         let liver = req.liver.clone();
@@ -100,8 +125,13 @@ impl Session {
         let volume: Volume = std::sync::Arc::new(std::sync::atomic::AtomicU16::new(req.volume));
         let vol = volume.clone();
         let done = tauri::async_runtime::spawn(async move {
+            let player = player.map(|send| player::Player {
+                generation,
+                send,
+                closed: true,
+            });
             let r = runner::run(
-                &signaling, &req, stop_rx, control_rx, &state, out, &vol, voice, rebuilt,
+                &signaling, &req, stop_rx, control_rx, &state, out, &vol, voice, rebuilt, player,
             )
             .await;
             let message = r.err().map(|e| {
@@ -130,6 +160,10 @@ impl Session {
     pub fn redirect(&self, sink: FrameSink) {
         let complete = self.frames.replace(sink);
         let _ = self.control.send(Control::Redirected { complete });
+    }
+
+    pub(crate) fn player_event(&self, event: PlayerEvent) {
+        let _ = self.control.send(Control::Player(event));
     }
 
     pub fn key_frame(&self) {

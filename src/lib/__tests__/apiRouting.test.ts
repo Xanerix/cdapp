@@ -88,6 +88,17 @@ test("upload 保留原始字节体并用 x-platform 区分未认证回调", asyn
   expect(kookHits).toEqual([]);
 });
 
+test("观看只通过本次请求传递火山播放器通道，回报按观看代次归属", async () => {
+  const frames = new MockChannel() as unknown as Parameters<typeof api.watchStart>[3];
+  const player = new MockChannel() as unknown as Parameters<typeof api.watchStart>[5];
+  await api.watchStart("room", "source", 25, frames, "kook", player);
+  await api.watchPlayerEvent(3, { kind: "playing" });
+  expect(calls.map((c) => [c.cmd, c.args])).toEqual([
+    ["watch_start", { channelId: "room", liver: "source", volume: 25, frames, player, platform: "kook" }],
+    ["watch_player_event", { generation: 3, event: { kind: "playing" } }],
+  ]);
+});
+
 test("shareStart、watchStart 与 voiceLeave 按 platform 路由未认证回调且保持默认兼容入参", async () => {
   const kookHits: string[] = [];
   const oopzHits: string[] = [];

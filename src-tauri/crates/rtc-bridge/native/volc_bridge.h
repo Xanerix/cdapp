@@ -39,6 +39,7 @@ typedef struct {
     uint64_t source_id;
     int32_t width, height, frame_rate, max_kbps;
     int32_t audio;
+    uint32_t window_owner;
 } volc_live;
 
 int32_t volc_start(void);

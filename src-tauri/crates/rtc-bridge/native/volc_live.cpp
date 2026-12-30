@@ -1,4 +1,13 @@
+#define NOMINMAX
 #include "volc_internal.h"
+#include "window_capture.h"
+#include <sdkddkver.h>
+
+#if defined(NTDDI_WIN11_GE) && __has_include(<winrt/Windows.Graphics.Capture.h>)
+#include "window_i420.h"
+#include <atomic>
+#include <chrono>
+#endif
 
 #include <timeapi.h>
 
@@ -19,6 +28,73 @@ void emit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d =
     if (g_cb) g_cb(g_user, kind, a, b, c, d);
     ReleaseSRWLockShared(&g_cb_lock);
 }
+
+window_capture::Session g_capture;
+
+#if defined(NTDDI_WIN11_GE) && __has_include(<winrt/Windows.Graphics.Capture.h>)
+window_capture::I420Converter g_converter;
+std::atomic<uint32_t> g_size{};
+
+void output_size(int width, int height) {
+    g_size.store((static_cast<uint32_t>(width) << 16) | static_cast<uint32_t>(height));
+}
+
+int release_pixels(VideoFrameBuilder* frame) {
+    delete[] static_cast<uint8_t*>(frame->user_opaque);
+    return 0;
+}
+
+window_capture::Delivery send_window(void* image, int width, int height, uint32_t) {
+    using window_capture::Delivery;
+    using namespace std::chrono;
+    const auto stamp = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+    const uint32_t size = g_size.load();
+    auto pixels = g_converter.convert(image, width, height, size >> 16, size & 0xffff);
+    VideoFrameBuilder builder{};
+    const int area = pixels.width * pixels.height;
+    builder.pixel_fmt = kVideoPixelFormatI420;
+    builder.color_space = kColorSpaceYCbCrBT601LimitedRange;
+    builder.width = pixels.width;
+    builder.height = pixels.height;
+    builder.linesize[0] = pixels.width;
+    builder.linesize[1] = builder.linesize[2] = pixels.width / 2;
+    builder.data[0] = pixels.data.get();
+    builder.data[1] = builder.data[0] + area;
+    builder.data[2] = builder.data[1] + area / 4;
+    builder.size = area * 3 / 2;
+    builder.timestamp_us = stamp;
+    builder.user_opaque = pixels.data.get();
+    builder.memory_deleter = release_pixels;
+    auto* frame = buildVideoFrame(builder);
+    if (!frame) return Delivery::Failed;
+    pixels.data.release();
+    const int rc = volc_internal::g_video->pushScreenVideoFrame(frame);
+    if (rc == kReturnStatusParameterErr) return Delivery::RetryStartup;
+    if (rc == 0 || rc == kReturnStatusVideoTimeStampWarning) return Delivery::Sent;
+    return Delivery::Failed;
+}
+
+bool custom_window(const volc_live* live) {
+    auto* engine = volc_internal::g_video;
+    if (engine->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeExternal) != 0) return false;
+    output_size(live->width, live->height);
+    if (g_capture.start(live->source_id, live->window_owner, 0, live->frame_rate, send_window, emit))
+        return true;
+    g_converter = {};
+    engine->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeInternal);
+    return false;
+}
+
+void stop_window() {
+    g_capture.stop();
+    g_converter = {};
+    volc_internal::g_video->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeInternal);
+}
+#else
+bool custom_window(const volc_live*) { return false; }
+void stop_window() {}
+void output_size(int, int) {}
+#endif
 
 void emit_peer(int32_t joined, const char* uid) {
     if (!uid || !*uid) return;
@@ -144,6 +220,8 @@ IRTCVideoEventHandler* video_handler() { return &g_video_handler; }
 
 void teardown() {
     unhook_windows();
+    const bool custom = g_capture.active();
+    if (custom) stop_window();
     end_own();
     if (g_room) {
         if (g_published) g_room->unpublishScreen(g_media);
@@ -153,7 +231,7 @@ void teardown() {
     }
     g_paused = false;
     if (g_video) {
-        g_video->stopScreenVideoCapture();
+        if (!custom) g_video->stopScreenVideoCapture();
         AcquireSRWLockExclusive(&g_engine_lock);
         g_audio = false;
         ReleaseSRWLockExclusive(&g_engine_lock);
@@ -234,6 +312,18 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, shar
         ScreenCaptureSourceInfo src;
         src.type = static_cast<ScreenCaptureSourceType>(live->source_kind);
         src.source_id = reinterpret_cast<view_t>(live->source_id);
+        if (src.type == kScreenCaptureSourceTypeWindow && live->window_owner) {
+            if (custom_window(live)) {
+                rc = SHARE_OK;
+                return;
+            }
+            DWORD pid = 0;
+            if (!GetWindowThreadProcessId(reinterpret_cast<HWND>(src.source_id), &pid) || pid != live->window_owner) {
+                volc_internal::teardown();
+                rc = SHARE_ERR_SOURCE;
+                return;
+            }
+        }
         ScreenCaptureParameters p;
         p.capture_mouse_cursor = kMouseCursorCaptureStateOn;
         p.highlight_config.enable_highlight = true;
@@ -315,6 +405,10 @@ extern "C" int32_t volc_encoder(int32_t width, int32_t height, int32_t frame_rat
         volc_internal::g_enc.frame_rate = frame_rate;
         volc_internal::g_enc.max_bitrate = max_kbps;
         raw = volc_internal::g_video->setScreenVideoEncoderConfig(volc_internal::g_enc);
+        if (!raw && g_capture.active()) {
+            output_size(width, height);
+            g_capture.set_rate(frame_rate);
+        }
         rc = raw == 0 ? SHARE_OK : SHARE_ERR_ENCODER;
     };
     volc_internal::on_sdk(f);

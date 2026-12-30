@@ -47,12 +47,6 @@ pub(super) enum Why {
     Resumed,
 }
 
-pub(super) fn rearm(gate: &Gate, paused: bool, waiting: bool) {
-    if waiting && !paused {
-        gate.want_frame(true);
-    }
-}
-
 pub(super) async fn until(at: Option<tokio::time::Instant>) {
     match at {
         Some(t) => tokio::time::sleep_until(t).await,
@@ -60,15 +54,32 @@ pub(super) async fn until(at: Option<tokio::time::Instant>) {
     }
 }
 
-pub(super) fn key_overdue(gate: &Gate, paused: bool, waiting: bool) -> bool {
-    !paused && !waiting && gate.waiting()
-}
+#[derive(Default)]
+pub(super) struct KeyCheck(Option<(u64, tokio::time::Instant)>);
 
-pub(super) fn check_key_later(
-    retry: Option<tokio::time::Instant>,
-    now: tokio::time::Instant,
-) -> Option<tokio::time::Instant> {
-    retry.or(Some(now + KEY_CHECK_AFTER))
+impl KeyCheck {
+    pub(super) fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.0.map(|(_, at)| at)
+    }
+
+    pub(super) fn schedule(&mut self, gate: &Gate, now: tokio::time::Instant) {
+        self.0 = gate.pending().map(|id| match self.0 {
+            Some((old, at)) if old == id => (id, at),
+            _ => (id, now + KEY_CHECK_AFTER),
+        });
+    }
+
+    pub(super) fn defer(&mut self, gate: &Gate, at: Option<tokio::time::Instant>) {
+        if let Some(at) = at {
+            self.0 = gate.pending().map(|id| (id, at));
+        }
+    }
+
+    pub(super) fn take(&mut self, gate: &Gate, paused: bool, subscribed: bool) -> bool {
+        self.0
+            .take()
+            .is_some_and(|(id, _)| !paused && subscribed && gate.pending() == Some(id))
+    }
 }
 
 pub(super) fn throttled(

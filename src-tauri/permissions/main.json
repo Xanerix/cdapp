@@ -37,6 +37,7 @@
           "share_stop",
           "share_update",
           "watch_start",
+          "watch_player_event",
           "watch_stop",
           "watch_key_frame",
           "watch_volume",

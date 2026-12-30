@@ -106,6 +106,7 @@ struct WatchHandler : IRtcEngineEventHandler {
     void onError(int err, const char*) override { wemit(SHARE_WEV_ROOM_STATE, -err); }
     void onTokenPrivilegeWillExpire(const char*) override { wemit(SHARE_WEV_TOKEN_WILL_EXPIRE); }
     void onConnectionStateChanged(CONNECTION_STATE_TYPE state, CONNECTION_CHANGED_REASON_TYPE reason) override {
+        if (state == CONNECTION_STATE_RECONNECTING) wemit(SHARE_WEV_RECONNECTING);
         if (state == CONNECTION_STATE_FAILED) wemit(SHARE_WEV_ROOM_STATE, -10000 - static_cast<int32_t>(reason));
     }
     void onUserOffline(uid_t uid, USER_OFFLINE_REASON_TYPE reason) override {
@@ -149,7 +150,7 @@ struct EncodedObserver : IVideoEncodedFrameObserver {
             default: break;
         }
         AcquireSRWLockShared(&agora_internal::g_cb_lock);
-        if (g_frame && channel && lstrcmpA(channel, g_frame_channel) == 0)
+        if (!g_watch_rejoining && g_frame && channel && lstrcmpA(channel, g_frame_channel) == 0)
             g_frame(g_watch_user, data, static_cast<int32_t>(length), codec,
                     info.frameType == VIDEO_FRAME_TYPE_KEY_FRAME ? 1 : 0, info.width, info.height,
                     static_cast<int64_t>(info.captureTimeMs) * 1000);

@@ -14,6 +14,8 @@ mod channel_roles;
 #[cfg(test)]
 mod channel_tests;
 mod dm;
+#[cfg(test)]
+mod golive_tests;
 mod guild;
 #[cfg(test)]
 mod guild_tests;
@@ -42,6 +44,7 @@ pub use self::invite_manage::{
 };
 pub use self::message::{HISTORY_PAGE, UPLOAD_LIMIT, check_upload, msg_type};
 
+pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 static SHARED_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn shared_client() -> AppResult<reqwest::Client> {
@@ -62,7 +65,7 @@ fn shared_client() -> AppResult<reqwest::Client> {
     let built = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .default_headers(headers)
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(REQUEST_TIMEOUT)
         .build()?;
     Ok(SHARED_HTTP.get_or_init(|| built).clone())
 }

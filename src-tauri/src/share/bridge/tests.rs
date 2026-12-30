@@ -6,6 +6,53 @@ use super::watch::watch_event;
 use super::{BridgeError, Event, Source, SourceKind, WatchEvent, parse_id};
 
 #[test]
+fn simulcast_respects_source_size_fps_and_bitrate_limits() {
+    use super::live::secondary_layer;
+    use crate::share::signaling::{LiveEncoding, Simulcast};
+    use cdapp_rtc_bridge::agora::ffi::RawVideoLayer;
+
+    let mut encoding = LiveEncoding {
+        max_bitrate: 5_950_000,
+        simulcast: Simulcast::Auto {
+            resolution: 720,
+            frame_rate: 60,
+            bitrate: 4_250_000,
+        },
+    };
+    let layer = RawVideoLayer {
+        width: 1280,
+        height: 720,
+        frame_rate: 60,
+        kbps: 4250,
+    };
+    assert_eq!(secondary_layer((1920, 1080), 60, encoding), Some(layer));
+    assert_eq!(
+        secondary_layer((1728, 1080), 60, encoding),
+        Some(RawVideoLayer {
+            width: 1152,
+            ..layer
+        })
+    );
+    encoding.max_bitrate = 2_850_000;
+    assert_eq!(
+        secondary_layer((960, 540), 30, encoding),
+        Some(RawVideoLayer {
+            width: 960,
+            height: 540,
+            frame_rate: 30,
+            kbps: 2850,
+        })
+    );
+    encoding.simulcast = Simulcast::Disabled;
+    assert_eq!(
+        secondary_layer((1280, 720), 30, encoding),
+        Some(RawVideoLayer::default())
+    );
+    encoding.simulcast = Simulcast::SdkDefault;
+    assert_eq!(secondary_layer((1280, 720), 30, encoding), None);
+}
+
+#[test]
 fn maps_return_codes() {
     assert_eq!(check(OK, 0), Ok(()));
     assert_eq!(check(ERR_NOT_STARTED, 0), Err(BridgeError::NotStarted));
@@ -58,7 +105,8 @@ fn maps_watch_events() {
     assert_eq!(watch_event(7, 1, 0, 0, 0), Some(WatchEvent::Paused(true)));
     assert_eq!(watch_event(7, 0, 0, 0, 0), Some(WatchEvent::Paused(false)));
     assert_eq!(watch_event(8, 0, 0, 0, 0), Some(WatchEvent::PeersReset));
-    assert_eq!(watch_event(9, 0, 0, 0, 0), None);
+    assert_eq!(watch_event(9, 0, 0, 0, 0), Some(WatchEvent::Reconnecting));
+    assert_eq!(watch_event(10, 0, 0, 0, 0), None);
     assert_eq!(check(ERR_SUBSCRIBE, -2), Err(BridgeError::Subscribe(-2)));
 }
 

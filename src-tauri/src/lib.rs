@@ -98,6 +98,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(prevent_default());
+    #[cfg(windows)]
+    let builder = share::volc_player::protocol(builder);
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -228,6 +230,8 @@ pub fn run() {
             commands::share_update,
             #[cfg(windows)]
             commands::watch_start,
+            #[cfg(windows)]
+            commands::watch_player_event,
             #[cfg(windows)]
             commands::watch_stop,
             #[cfg(windows)]

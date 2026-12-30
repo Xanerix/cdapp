@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use super::super::bridge::{self, BridgeError, Event, Live, LiveParams, Vendor};
 use super::super::fit;
 use super::super::loopback::Loopback;
-use super::super::signaling::{ShareSignaling, Tier};
+use super::super::signaling::{LiveEncoding, ShareSignaling, Tier};
 use super::Request;
 use super::recovery::{clear_live_vendor, set_live_vendor};
 use crate::error::{AppError, AppResult};
@@ -39,7 +39,7 @@ pub(super) struct Push {
     pub(super) sound: Option<Loopback>,
     pub(super) size: (u32, u32),
     pub(super) source: (u32, u32),
-    pub(super) kbps: u32,
+    pub(super) encoding: LiveEncoding,
     pub(super) vendor: Vendor,
     pub(super) rtc_uid: String,
     pub(super) owner: Option<u64>,
@@ -67,10 +67,14 @@ impl Push {
         result.map_err(|e| AppError::Other(e.to_string()))
     }
 
-    pub(super) async fn encode(&mut self, size: (u32, u32), fps: u32) -> AppResult<()> {
-        let (width, height, kbps) = (size.0, size.1, self.kbps);
-        self.call(move |l| l.encoder(width, height, fps, kbps))
-            .await?;
+    pub(super) async fn encode(
+        &mut self,
+        size: (u32, u32),
+        fps: u32,
+        encoding: LiveEncoding,
+    ) -> AppResult<()> {
+        self.call(move |l| l.encoder(size, fps, encoding)).await?;
+        self.encoding = encoding;
         self.size = size;
         Ok(())
     }
@@ -124,27 +128,17 @@ pub(super) async fn renew(
     Ok(())
 }
 
-pub(super) async fn fetch_update_kbps(
-    signaling: &dyn ShareSignaling,
-    req: &Request,
-    tier: Tier,
-) -> AppResult<u32> {
-    Ok(fit::kbps(
-        signaling
-            .update_live(&req.channel_id, &req.user_id, tier)
-            .await?,
-    ))
-}
-
 pub(super) async fn update(
     signaling: &dyn ShareSignaling,
     req: &mut Request,
     tier: Tier,
     push: &mut Push,
 ) -> AppResult<()> {
-    push.kbps = fetch_update_kbps(signaling, req, tier).await?;
+    let encoding = signaling
+        .update_live(&req.channel_id, &req.user_id, tier)
+        .await?;
     let source = push.read_source(req);
-    push.encode(fit::fit(tier.resolution, source), tier.frame_rate)
+    push.encode(fit::fit(tier.resolution, source), tier.frame_rate, encoding)
         .await?;
     req.tier = tier;
     log::info!(
@@ -155,7 +149,7 @@ pub(super) async fn update(
         source.1,
         push.size.0,
         push.size.1,
-        push.kbps
+        fit::kbps(encoding.max_bitrate)
     );
     Ok(())
 }
@@ -188,10 +182,14 @@ pub(super) async fn begin(
     push.vendor = vendor;
     push.rtc_uid.clone_from(&rtc_uid);
     log::info!("推流厂商：{vendor:?}");
-    push.kbps = fit::kbps(got.max_bitrate);
     push.size = fit::tier_box(req.tier.resolution);
     let (tx, mut events) = mpsc::unbounded_channel();
-    let (r, kbps, (width, height)) = (req.clone(), push.kbps, push.size);
+    let (r, kbps, (width, height)) = (req.clone(), fit::kbps(got.encoding.max_bitrate), push.size);
+    let window_owner = if signaling.custom_window_track() {
+        req.source_pid
+    } else {
+        0
+    };
     let live = super::super::start::native(move || {
         Live::start(
             vendor,
@@ -207,6 +205,7 @@ pub(super) async fn begin(
                 frame_rate: r.tier.frame_rate,
                 max_kbps: kbps,
                 audio: r.audio,
+                window_owner,
             },
             tx,
         )
@@ -217,6 +216,7 @@ pub(super) async fn begin(
 
     let mut joined = false;
     let mut frame = None;
+    let mut paused = false;
     let mut early = Vec::new();
     let deadline = tokio::time::sleep(READY_TIMEOUT);
     tokio::pin!(deadline);
@@ -235,6 +235,8 @@ pub(super) async fn begin(
                 Some(Event::VideoState { state: VIDEO_FAILED, error }) => {
                     return Err(AppError::Other(format!("屏幕采集失败：{error}")));
                 }
+                Some(Event::SourceGone) => return Err(AppError::Other("共享的窗口已关闭".into())),
+                Some(Event::Paused(value)) => paused = value,
                 Some(ev) => {
                     if let Some(kept) = keep_early_event(ev) {
                         early.push(kept);
@@ -246,18 +248,27 @@ pub(super) async fn begin(
     }
     push.source = frame.unwrap_or_default();
     let source = push.read_source(req);
-    push.encode(fit::fit(req.tier.resolution, source), req.tier.frame_rate)
-        .await?;
+    push.encode(
+        fit::fit(req.tier.resolution, source),
+        req.tier.frame_rate,
+        got.encoding,
+    )
+    .await?;
     push.call(Live::publish).await?;
-    push.owner = Some(set_live_vendor(Some(vendor)));
-    if req.audio {
-        push.sound = Some(Loopback::start(req.audio_scope(), move |pcm| {
-            if let Err(e) = bridge::push_audio(vendor, pcm)
-                && e != BridgeError::State
-            {
-                log::debug!("屏幕声音推送失败：{e}");
-            }
-        }));
+    if paused {
+        push.call(|l| l.pause(true)).await?;
     }
+    push.owner = Some(set_live_vendor(Some(vendor)));
+    push.sound = req.audio.then(|| start_sound(req, vendor));
     Ok((events, early))
+}
+
+fn start_sound(req: &Request, vendor: Vendor) -> Loopback {
+    Loopback::start(req.audio_scope(), move |pcm| {
+        if let Err(e) = bridge::push_audio(vendor, pcm)
+            && e != BridgeError::State
+        {
+            log::debug!("屏幕声音推送失败：{e}");
+        }
+    })
 }
