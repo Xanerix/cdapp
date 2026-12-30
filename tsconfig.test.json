@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "types": ["bun"] },
-  "include": ["src/**/__tests__"],
+  "include": ["src/**/__tests__", "scripts"],
   "exclude": []
 }
