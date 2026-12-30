@@ -48,7 +48,7 @@ jobs:
           KEY_FILE="$(mktemp)"
           HOSTS_FILE="$(mktemp)"
           trap 'rm -f "$KEY_FILE" "$HOSTS_FILE"' EXIT
-          printf '%s\n' "$SSH_KEY" > "$KEY_FILE"
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > "$KEY_FILE"
           chmod 600 "$KEY_FILE"
-          printf '%s\n' "$KNOWN_HOSTS" > "$HOSTS_FILE"
+          printf '%s\n' "$KNOWN_HOSTS" | tr -d '\r' > "$HOSTS_FILE"
           ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOSTS_FILE" -i "$KEY_FILE" cd-update@origin-jp.mygo.plus "$CHANNEL"
