@@ -48,7 +48,7 @@ fn volc_bridge() -> PathBuf {
 
     cc::Build::new()
         .cpp(true)
-        .std("c++17")
+        .std("c++20")
         .file(native.join("volc_core.cpp"))
         .file(native.join("volc_live.cpp"))
         .file(native.join("volc_watch.cpp"))
@@ -91,7 +91,7 @@ fn agora_bridge(native: &Path) {
 
     cc::Build::new()
         .cpp(true)
-        .std("c++17")
+        .std("c++20")
         .file(native.join("agora_core.cpp"))
         .file(native.join("agora_live.cpp"))
         .file(native.join("agora_preview.cpp"))
