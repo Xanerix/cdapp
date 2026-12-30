@@ -9,8 +9,6 @@ use super::{
     own_say, prefs_get, producer_queue, settle_lost,
 };
 
-const QUIET_LOG_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
-
 pub(super) async fn run(
     live: Live,
     slots: &mut Slots,
@@ -122,18 +120,10 @@ pub(super) async fn run_loop(
     let mut link = LinkMeter::default();
     let mut tracks: std::collections::HashMap<u32, (Instant, u64)> =
         std::collections::HashMap::new();
-    let mut quiet: std::collections::HashSet<u32> = std::collections::HashSet::new();
     loop {
         tokio::select! {
             _ = check.tick() => {
                 let now = Instant::now();
-                if let Some(since) = play.since {
-                    for ssrc in room.quiet_tracks(&tracks, since, now, QUIET_LOG_AFTER) {
-                        if quiet.insert(ssrc) {
-                            log::info!("语音音轨长时间无包；{}", room.describe(&tracks, now));
-                        }
-                    }
-                }
                 let checked = health.check(now, SystemTime::now());
                 if let Some((mono, wall)) = checked.gap {
                     log::warn!(
@@ -284,11 +274,6 @@ pub(super) async fn run_loop(
             },
             Some(pkt) = live.remote.recv() => {
                 let now = Instant::now();
-                if quiet.remove(&pkt.ssrc)
-                    && let Some((last, _)) = tracks.get(&pkt.ssrc)
-                {
-                    log::info!("语音音轨恢复收包，间隔 {}ms", now.saturating_duration_since(*last).as_millis());
-                }
                 let t = tracks.entry(pkt.ssrc).or_insert((now, 0));
                 *t = (now, t.1 + 1);
                 if let Ok(mut m) = play.mixer.lock() {
