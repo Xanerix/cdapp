@@ -64,6 +64,11 @@ pub(super) static STORAGE: OnceLock<Storage> = OnceLock::new();
 pub(super) static GATE: RwLock<()> = RwLock::new(());
 pub(super) static FROZEN: AtomicBool = AtomicBool::new(false);
 
+#[must_use]
+pub fn is_frozen() -> bool {
+    FROZEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub fn init(fixed: &std::path::Path, default_root: &std::path::Path, legacy: &std::path::Path) {
     let s = open(fixed, default_root, legacy);
     if s.status != Status::Ready {

@@ -17,6 +17,7 @@ pub mod platform;
 pub mod share;
 pub mod storage;
 mod theme;
+pub mod updater;
 pub mod voice;
 mod window_state;
 #[cfg(windows)]
@@ -98,12 +99,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(prevent_default());
     #[cfg(desktop)]
-    let builder = builder.on_page_load(|webview, payload| {
-        if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
-            use tauri::Manager;
-            hotkey::on_page_load(webview.app_handle());
-        }
-    });
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
+            {
+                use tauri::Manager;
+                hotkey::on_page_load(webview.app_handle());
+            }
+        });
     builder
         .setup(|app| {
             use tauri::Manager;
@@ -128,6 +133,9 @@ pub fn run() {
             app.manage(commands::WatchState::default());
             #[cfg(windows)]
             app.manage(commands::PipState::default());
+            app.manage(updater::UpdaterState::new(
+                app.package_info().version.to_string(),
+            ));
             let handle = app.handle().clone();
             audio::watch::start(move |input, output| {
                 use tauri::Emitter;
@@ -187,6 +195,9 @@ pub fn run() {
             commands::activity_delete_custom_game,
             commands::storage_relocate,
             commands::storage_switch,
+            commands::update_status,
+            commands::update_check,
+            commands::update_install,
             commands::account_state,
             commands::set_account_state,
             commands::rail_order,

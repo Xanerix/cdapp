@@ -1,4 +1,5 @@
 import { Match, Show, Switch, createEffect, on, onCleanup, onMount, untrack } from "solid-js";
+import CircleArrowUp from "lucide-solid/icons/circle-arrow-up";
 import { DM_VIEW, ui } from "./stores/ui";
 import { boot, cancelPassword, diag, pwPrompt, readCurrent, refreshAccess, session, setSession, skipRestore } from "./stores/session";
 import GuildBar from "./components/layout/GuildBar";
@@ -23,6 +24,7 @@ import StorageProblem from "./components/common/StorageProblem";
 import { dragRegion, titleInset, watchWindow } from "./stores/window";
 import WindowControls from "./components/common/WindowControls";
 import BootLoader from "./components/common/BootLoader";
+import UpdateModal from "./components/common/UpdateModal";
 import UserCard from "./components/common/UserCard";
 import InviteModals from "./components/invite/InviteModals";
 import { closeInviteModals, hasInviteOverlayOpen, resetInviteModals } from "./stores/invite";
@@ -30,6 +32,13 @@ import { closeUserCard } from "./stores/userCard";
 import MediaViewer from "./components/media/MediaViewer";
 import { soundsPending, syncSounds } from "./stores/sounds";
 import { closeViewer, viewer } from "./stores/mediaViewer";
+import {
+  checkOnStartup,
+  loadUpdateStatus,
+  openUpdatePrompt,
+  updateAvailable,
+  updateBootActive,
+} from "./stores/updater";
 import { isWindows } from "./lib/platform";
 import "./styles/theme.css";
 import "./styles/layout.css";
@@ -41,6 +50,8 @@ export default function App() {
       void loadAudioPrefs();
       void loadHotkeys();
       void syncSounds();
+      void loadUpdateStatus();
+      void checkOnStartup();
       void boot();
     });
   });
@@ -89,11 +100,24 @@ export default function App() {
       untrack(() => closeUserCard(false));
     }
   });
+  const bootingScreen = () =>
+    updateBootActive() ||
+    (session.phase === "boot" && !(storage.info && storage.info.status !== "ready")) ||
+    soundsPending();
+  const showTitleUpdate = () =>
+    titleInset() &&
+    updateAvailable() &&
+    !bootingScreen() &&
+    session.phase === "ready" &&
+    ui.settings === null &&
+    !viewer.open &&
+    !(watching() && (watch.mode === "app" || watch.mode === "screen"));
+
   return (
-    <div class={`app ${titleInset() ? "titled" : ""} ${session.phase === "boot" && storage.info?.status !== "ready" && storage.info ? "" : session.phase === "boot" || soundsPending() ? "booting" : ""}`}>
+    <div class={`app ${titleInset() ? "titled" : ""} ${bootingScreen() ? "booting" : ""}`}>
       <Show when={titleInset()}>
         <div class="titlebar">
-          <Show when={!(storage.info && storage.info.status !== "ready") && session.phase !== "boot" && !soundsPending()}>
+          <Show when={!(storage.info && storage.info.status !== "ready") && !bootingScreen()}>
             <img src="/icon.svg" alt="" width={20} height={20} draggable={false} />
             <span>cdapp</span>
           </Show>
@@ -102,7 +126,7 @@ export default function App() {
       <TipLayer />
       <Switch>
         <Match when={storage.info && storage.info.status !== "ready"}><div class="boot"><StorageProblem /></div></Match>
-        <Match when={session.phase === "boot" || soundsPending()}><div class="boot"><BootLoader /></div></Match>
+        <Match when={bootingScreen()}><div class="boot"><BootLoader /></div></Match>
         <Match when={session.phase === "restore_failed"}>
           <div class="boot">
             <p>无法连接到服务器</p>
@@ -144,10 +168,22 @@ export default function App() {
       <Show when={session.phase === "ready" && viewer.open}><MediaViewer /></Show>
       <Show when={session.phase === "ready"}><InviteModals /></Show>
       <Show when={session.phase === "ready"}><UserCard /></Show>
-      <Show when={session.error}>
+      <Show when={session.error && !updateBootActive()}>
         <div class="toast" onClick={() => setSession("error", null)}>{session.error}</div>
       </Show>
+      <UpdateModal />
       <Show when={titleInset()}><div class="title-drag" data-tauri-drag-region={dragRegion()} /></Show>
+      <Show when={showTitleUpdate()}>
+        <button
+          type="button"
+          class="title-upd-btn"
+          aria-label="查看更新"
+          onClick={openUpdatePrompt}
+        >
+          <CircleArrowUp size={14} aria-hidden="true" />
+          <span>查看更新</span>
+        </button>
+      </Show>
       <Show when={isWindows && titleInset()}><WindowControls /></Show>
     </div>
   );

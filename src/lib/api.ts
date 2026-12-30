@@ -17,6 +17,7 @@ import {
 import { kookChannelApi, type ChannelKind } from "./api/kookChannel";
 import { oopzChannelApi } from "./api/oopzChannel";
 import { inviteApi } from "./api/invite";
+import { updaterApi } from "./api/updater";
 
 export {
   errorKind,
@@ -31,6 +32,7 @@ export type { ChannelKind, GuildAccess as GuildAccessDto, OopzChannelAccess, Rol
 export * from "./api/kookChannel";
 export * from "./api/oopzChannel";
 export * from "./api/invite";
+export * from "./api/updater";
 
 export type QrStatus =
   | { status: "waiting" | "scanned" | "unknown" }
@@ -432,4 +434,5 @@ export const api = {
   ...kookChannelApi,
   ...oopzChannelApi,
   ...inviteApi,
+  ...updaterApi,
 };
