@@ -1,5 +1,8 @@
 pub mod api;
 pub mod auth;
+pub(crate) mod captcha;
+pub(crate) mod captcha_window;
+pub(crate) mod phone;
 pub mod emoji;
 pub mod emoji_cache;
 pub mod gate;

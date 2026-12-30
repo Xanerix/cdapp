@@ -44,7 +44,7 @@ fn center_over_main(
     Some((x, y))
 }
 
-fn centered_position(app: &AppHandle) -> Option<(f64, f64)> {
+pub(crate) fn centered_position(app: &AppHandle) -> Option<(f64, f64)> {
     let main = app.get_webview_window("main")?;
     let visible = main.is_visible().unwrap_or(false);
     let minimized = main.is_minimized().unwrap_or(false);
