@@ -63,6 +63,7 @@ async fn finish_qr_poll_validates_me_before_persisting_token() {
     let unauth_calls = AtomicUsize::new(0);
     let err = finish_qr_poll_with(
         &state,
+        0,
         QrStatus::Confirmed { me: None },
         Some("bad-tok".into()),
         |_| {
@@ -84,6 +85,7 @@ async fn finish_qr_poll_validates_me_before_persisting_token() {
     let transient_calls = AtomicUsize::new(0);
     let err_transient = finish_qr_poll_with(
         &state,
+        0,
         QrStatus::Confirmed { me: None },
         Some("bad-transient".into()),
         |_| {
@@ -110,6 +112,7 @@ async fn finish_qr_poll_validates_me_before_persisting_token() {
     let retry_ok_calls = AtomicUsize::new(0);
     let status = finish_qr_poll_with(
         &state,
+        0,
         QrStatus::Confirmed { me: None },
         Some("good-tok".into()),
         |_| {

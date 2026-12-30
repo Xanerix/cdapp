@@ -26,8 +26,19 @@ pub async fn sayings() -> AppResult<Vec<crate::kook::saying::Saying>> {
 }
 
 #[tauri::command]
-pub async fn login_qr_code() -> AppResult<String> {
-    auth::qr_code(&Api::new(None)?).await
+pub async fn login_qr_code(state: State<'_, Mutex<AppState>>) -> AppResult<String> {
+    let generation = super::begin_kook_login(&state)?;
+    let api = Api::new(None)?;
+    let content = auth::qr_code(&api).await?;
+    {
+        let mut s = super::lock(&state)?;
+        if s.kook_login_gen == generation && s.token.is_none() {
+            s.kook_login_qr = Some(content.clone());
+            return Ok(content);
+        }
+    }
+    let _ = auth::qr_cancel(&api, &content).await;
+    Err(crate::error::AppError::Cancelled)
 }
 
 #[tauri::command]
@@ -39,7 +50,14 @@ pub async fn login_qr_poll(
 }
 
 #[tauri::command]
-pub async fn login_qr_cancel(content: String) -> AppResult<()> {
+pub async fn login_qr_cancel(content: String, state: State<'_, Mutex<AppState>>) -> AppResult<()> {
+    {
+        let mut s = super::lock(&state)?;
+        if s.kook_login_qr.as_deref() == Some(content.as_str()) {
+            s.kook_login_qr = None;
+            s.kook_login_gen = s.kook_login_gen.wrapping_add(1);
+        }
+    }
     auth::qr_cancel(&Api::new(None)?, &content).await
 }
 

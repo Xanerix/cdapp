@@ -92,7 +92,8 @@ fn prevent_default<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 /// 应用初始化失败时触发。
 #[allow(clippy::too_many_lines)]
 pub fn run() {
-    let builder = oopz::captcha::protocol(kook::emoji_cache::protocol(tauri::Builder::default()))
+    let builder = kook::captcha_window::protocol(tauri::Builder::default());
+    let builder = oopz::captcha::protocol(kook::emoji_cache::protocol(builder))
         .plugin(log_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -166,6 +167,7 @@ pub fn run() {
         })
         .manage(Mutex::new(AppState::default()))
         .manage(oopz::captcha::OopzCaptchaState::default())
+        .manage(commands::PhoneLogin::default())
         .invoke_handler(tauri::generate_handler![
             commands::restore_session,
             commands::oopz_restore_session,
@@ -236,6 +238,10 @@ pub fn run() {
             commands::login_qr_code,
             commands::login_qr_poll,
             commands::login_qr_cancel,
+            commands::kook_send_sms,
+            commands::kook_login_sms,
+            commands::kook_login_password,
+            commands::kook_open_policy,
             commands::logout,
             commands::me,
             commands::guilds,
