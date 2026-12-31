@@ -17,20 +17,22 @@
   --c-placeholder: rgba(46, 48, 58, 0.36);
   --c-brand: #45a6f7;
   --c-brand-text: #1677d2;
+  --c-brand-soft: color-mix(in srgb, var(--c-brand) 14%, transparent);
+  --c-brand-soft-hover: color-mix(in srgb, var(--c-brand) 22%, transparent);
+  --c-brand-tint: color-mix(in srgb, var(--c-brand) 10%, var(--c-float));
   --c-mention: #ff8f19;
   --c-danger: #ff4d42;
+  --c-danger-soft: color-mix(in srgb, var(--c-danger) 12%, transparent);
   --c-good: #6cc28a;
   --c-good-text: #186f3d;
+  --c-good-soft: color-mix(in srgb, var(--c-good) 16%, transparent);
+  --c-fill-hover: color-mix(in srgb, var(--c-text) 12%, transparent);
   --c-fair: #e3b35c;
   --c-poor: #e58a8a;
   --c-float: #fbfcfd;
   --c-float-glass: rgba(251, 252, 253, 0.9);
-  --c-surface: #f7f8fa;
-  --c-strong: rgba(46, 48, 58, 0.87);
-  --c-danger-text: #f04747;
   --c-danger-label: #ff4d42;
   --c-tooltip: rgba(46, 48, 58, 0.92);
-  --c-tooltip-soft: rgba(46, 48, 58, 0.9);
   --c-tooltip-text: #fff;
   --c-overlay: rgba(0, 0, 0, 0.6);
   --c-boot: #45a6f7;
@@ -48,10 +50,26 @@
   --shadow-panel: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 0 0 1px var(--c-panel-edge);
   --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 0 0 1px var(--c-line);
   --shadow-menu: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.07);
-  --shadow-volume: 0 8px 24px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.07);
   --shadow-dialog: 0 18px 48px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.08);
   --shadow-tip: 0 4px 12px rgba(15, 23, 42, 0.2);
   --squircle: path("M 0 24 C 0 2.55 2.55 0 24 0 C 45.45 0 48 2.55 48 24 C 48 45.45 45.45 48 24 48 C 2.55 48 0 45.45 0 24");
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-panel: 12px;
+  --r-card: 14px;
+  --r-dialog: 16px;
+  --r-pill: 999px;
+  --z-card: 18;
+  --z-panel: 20;
+  --z-titlebar: 25;
+  --z-modal: 30;
+  --z-viewer: 35;
+  --z-chrome: 40;
+  --z-chrome-ctrl: 41;
+  --z-tip: 50;
+  --z-top: 60;
   --ease-panel: cubic-bezier(0.22, 1, 0.36, 1);
   --font: "PingFang SC", "Microsoft YaHei New", "Microsoft Yahei", "Microsoft JhengHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
@@ -76,12 +94,8 @@
   --c-good-text: #7cd49b;
   --c-float: #29313e;
   --c-float-glass: rgba(38, 46, 59, 0.9);
-  --c-surface: #1f252f;
-  --c-strong: #f2f6fc;
-  --c-danger-text: #ff827a;
   --c-danger-label: #ff827a;
   --c-tooltip: #374355;
-  --c-tooltip-soft: #374355;
   --c-tooltip-text: #f2f6fc;
   --c-overlay: rgba(6, 9, 14, 0.72);
   --c-boot: #141820;
@@ -99,7 +113,6 @@
   --shadow-panel: 0 4px 14px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(214, 228, 248, 0.08), inset 0 0 0 1px var(--c-panel-edge);
   --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.22), 0 0 0 1px var(--c-line);
   --shadow-menu: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(196, 214, 238, 0.16);
-  --shadow-volume: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(196, 214, 238, 0.16);
   --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.62), 0 6px 18px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(196, 214, 238, 0.16);
   --shadow-tip: 0 6px 16px rgba(0, 0, 0, 0.45);
 }
@@ -144,3 +157,13 @@ svg { display: block; flex: none; }
 .icon-btn:hover { color: var(--c-text); background: var(--c-hover); }
 .icon-btn.on { color: var(--c-brand-text); }
 :root:not([data-keyboard]) :focus-visible { outline: none; }
+
+@keyframes cd-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes cd-pop-in {
+  from { opacity: 0; transform: scale(0.98); }
+}
+@keyframes cd-pop-in-x {
+  from { opacity: 0; transform: translateX(-50%) scale(0.98); }
+}

@@ -2,14 +2,14 @@
   position: fixed;
   top: 6px;
   right: 12px;
-  z-index: 41;
+  z-index: var(--z-chrome-ctrl);
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 24px;
   padding: 0 9px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--c-brand) 14%, transparent);
+  background: var(--c-brand-soft);
   color: var(--c-brand-text);
   font-size: 12px;
   line-height: 16px;
@@ -21,7 +21,7 @@
   right: 144px;
 }
 .title-upd-btn:hover {
-  background: color-mix(in srgb, var(--c-brand) 22%, transparent);
+  background: var(--c-brand-soft-hover);
 }
 .title-upd-btn:focus-visible {
   outline: 2px solid var(--c-brand);
@@ -29,7 +29,7 @@
 }
 
 .upd-dialog {
-  width: 480px;
+  width: 500px;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 48px);
   display: flex;
@@ -43,9 +43,12 @@
 .upd-head {
   flex: none;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 14px;
   margin-bottom: 16px;
+}
+.upd-head .upd-icon {
+  margin-top: 2px;
 }
 .upd-icon {
   width: 44px;
@@ -68,7 +71,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   margin-top: 4px;
   font-size: 12px;
   line-height: 18px;
@@ -77,19 +80,27 @@
 }
 .upd-ver {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.upd-ver > span {
+  white-space: nowrap;
 }
 .upd-ver-new {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
+  min-height: 20px;
+  padding: 1px 7px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--c-brand) 14%, transparent);
+  background: var(--c-brand-soft);
   color: var(--c-brand-text);
   font-size: 12px;
+  line-height: 18px;
   font-weight: 600;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .upd-close {
@@ -196,7 +207,7 @@
   height: 18px;
   padding: 0 6px;
   border-radius: 9px;
-  background: color-mix(in srgb, var(--c-brand) 16%, transparent);
+  background: var(--c-brand-soft);
   color: var(--c-brand-text);
   font-size: 11px;
   line-height: 18px;
@@ -219,11 +230,11 @@
   font-weight: 600;
 }
 .st-upd-tag.brand {
-  background: color-mix(in srgb, var(--c-brand) 14%, transparent);
+  background: var(--c-brand-soft);
   color: var(--c-brand-text);
 }
 .st-upd-tag.good {
-  background: color-mix(in srgb, var(--c-good) 16%, transparent);
+  background: var(--c-good-soft);
   color: var(--c-good-text);
 }
 .st-upd-release {
@@ -231,9 +242,10 @@
 }
 .st-upd-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
   margin-bottom: 12px;
   font-size: 13px;
   color: var(--c-text-2);
