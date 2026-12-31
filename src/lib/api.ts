@@ -1,4 +1,5 @@
 import type { Channel } from "@tauri-apps/api/core";
+import type { PlayerCommand, PlayerEvent } from "./volcPlayer";
 import type { GuildAccess, OopzChannelAccess, Overwrite, Role, RoleKind, UserOverwrite } from "./perms";
 import {
   errorKind,
@@ -17,6 +18,7 @@ import {
 import { kookChannelApi, type ChannelKind } from "./api/kookChannel";
 import { oopzChannelApi } from "./api/oopzChannel";
 import { inviteApi } from "./api/invite";
+import { updaterApi } from "./api/updater";
 
 export {
   errorKind,
@@ -31,6 +33,7 @@ export type { ChannelKind, GuildAccess as GuildAccessDto, OopzChannelAccess, Rol
 export * from "./api/kookChannel";
 export * from "./api/oopzChannel";
 export * from "./api/invite";
+export * from "./api/updater";
 
 export type QrStatus =
   | { status: "waiting" | "scanned" | "unknown" }
@@ -269,8 +272,9 @@ export const api = {
   shareStop: () => invoke<void>("share_stop"),
   shareUpdate: (generation: number, resolution: number, frameRate: number) =>
     invoke<void>("share_update", { generation, resolution, frameRate }),
-  watchStart: (channelId: string, liver: string, volume: number, frames: Channel<ArrayBuffer>, platform?: Platform) =>
-    invokePlatform<number>(platform, "watch_start", { channelId, liver, volume, frames }),
+  watchStart: (channelId: string, liver: string, volume: number, frames: Channel<ArrayBuffer>, platform?: Platform, player?: Channel<PlayerCommand>) =>
+    invokePlatform<number>(platform, "watch_start", { channelId, liver, volume, frames, ...(player && { player }) }),
+  watchPlayerEvent: (generation: number, event: PlayerEvent) => invoke<void>("watch_player_event", { generation, event }),
   watchStop: () => invoke<void>("watch_stop"),
   watchKeyFrame: (generation: number) => invoke<void>("watch_key_frame", { generation }),
   watchVolume: (generation: number, percent: number) => invoke<void>("watch_volume", { generation, percent }),
@@ -433,4 +437,5 @@ export const api = {
   ...kookChannelApi,
   ...oopzChannelApi,
   ...inviteApi,
+  ...updaterApi,
 };

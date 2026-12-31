@@ -12,6 +12,15 @@ pub mod ffi {
     }
 
     #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct RawVideoLayer {
+        pub width: i32,
+        pub height: i32,
+        pub frame_rate: i32,
+        pub kbps: i32,
+    }
+
+    #[repr(C)]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct RawTelemetry {
         pub pushing: i32,
@@ -65,6 +74,7 @@ pub mod ffi {
             height: i32,
             frame_rate: i32,
             max_kbps: i32,
+            secondary: *const RawVideoLayer,
             sdk_rc: *mut i32,
         ) -> i32;
         pub fn agora_token(token: *const c_char, sdk_rc: *mut i32) -> i32;

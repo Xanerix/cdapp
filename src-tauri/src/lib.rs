@@ -17,6 +17,7 @@ pub mod platform;
 pub mod share;
 pub mod storage;
 mod theme;
+pub mod updater;
 pub mod voice;
 mod window_state;
 #[cfg(windows)]
@@ -98,13 +99,19 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(prevent_default());
+    #[cfg(windows)]
+    let builder = share::volc_player::protocol(builder);
     #[cfg(desktop)]
-    let builder = builder.on_page_load(|webview, payload| {
-        if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
-            use tauri::Manager;
-            hotkey::on_page_load(webview.app_handle());
-        }
-    });
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
+            {
+                use tauri::Manager;
+                hotkey::on_page_load(webview.app_handle());
+            }
+        });
     builder
         .setup(|app| {
             use tauri::Manager;
@@ -114,8 +121,11 @@ pub fn run() {
                 let fixed = dir.join("fixed");
                 storage::init(&fixed, &dir.join("data"), &fixed);
             } else {
+                let config = app.path().app_config_dir()?;
                 let data = app.path().app_data_dir()?;
-                storage::init(&app.path().app_config_dir()?, &data, &data);
+                // TEMPORARY (0.1.0): remove in next revision along with storage/legacy_id.rs
+                storage::migrate_legacy_identifier(&config, &data);
+                storage::init(&config, &data, &data);
             }
             theme::init(app.handle());
             diag::env::log_startup_env(app.handle(), has_cli_dir);
@@ -129,6 +139,9 @@ pub fn run() {
             app.manage(commands::WatchState::default());
             #[cfg(windows)]
             app.manage(commands::PipState::default());
+            app.manage(updater::UpdaterState::new(
+                app.package_info().version.to_string(),
+            ));
             let handle = app.handle().clone();
             audio::watch::start(move |input, output| {
                 use tauri::Emitter;
@@ -189,6 +202,10 @@ pub fn run() {
             commands::activity_delete_custom_game,
             commands::storage_relocate,
             commands::storage_switch,
+            commands::update_status,
+            commands::update_set_channel,
+            commands::update_check,
+            commands::update_install,
             commands::account_state,
             commands::set_account_state,
             commands::rail_order,
@@ -215,6 +232,8 @@ pub fn run() {
             commands::share_update,
             #[cfg(windows)]
             commands::watch_start,
+            #[cfg(windows)]
+            commands::watch_player_event,
             #[cfg(windows)]
             commands::watch_stop,
             #[cfg(windows)]

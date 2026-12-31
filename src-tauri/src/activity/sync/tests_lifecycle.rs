@@ -509,3 +509,36 @@ async fn oopz_clear_aligns_identity_suppresses_reentry_and_recovers() {
         want
     );
 }
+
+#[tokio::test]
+async fn resume_lifts_clear_suppression_for_both_platforms() {
+    let want = Some("正在玩 英雄联盟".to_owned());
+    let kc = MockKookClient::with_games(kook_games_json());
+    let oc = MockOopzClient::with_catalog(oopz_games_json());
+    let mut kook = KookSink::default();
+    let mut oopz = OopzSink::default();
+
+    assert_eq!(kook_pub(&mut kook, kook_ready("t1", "s1"), &kc).await, want);
+    assert_eq!(
+        oopz_pub(&mut oopz, Some(oopz_creds("u1", "sig1")), &oc).await,
+        want
+    );
+
+    kook.clear_with(kook_ready("t1", "s1"), |_| Ok(kc.clone()))
+        .await;
+    oopz.clear_with(Some(oopz_creds("u1", "sig1")), |_| Ok(oc.clone()))
+        .await;
+    assert_eq!(kook_pub(&mut kook, kook_ready("t1", "s1"), &kc).await, None);
+    assert_eq!(
+        oopz_pub(&mut oopz, Some(oopz_creds("u1", "sig1")), &oc).await,
+        None
+    );
+
+    kook.resume();
+    oopz.resume();
+    assert_eq!(kook_pub(&mut kook, kook_ready("t1", "s1"), &kc).await, want);
+    assert_eq!(
+        oopz_pub(&mut oopz, Some(oopz_creds("u1", "sig1")), &oc).await,
+        want
+    );
+}

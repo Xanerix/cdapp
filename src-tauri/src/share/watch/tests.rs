@@ -3,8 +3,8 @@ use std::time::Duration;
 use super::super::bridge::{BridgeError, Frame, Vendor};
 use super::frames::{GOP_LIMIT, Gate, Gop, pack};
 use super::pacing::{
-    AGORA_REJOIN_EVERY, KEY_CHECK_AFTER, KEY_FRAME_EVERY, OWN_KEY_FRAME_EVERY, RejoinOutcome, Why,
-    check_key_later, classify_rejoin, key_interval, key_overdue, own_vendor, rearm, throttled,
+    AGORA_REJOIN_EVERY, KEY_CHECK_AFTER, KEY_FRAME_EVERY, KeyCheck, OWN_KEY_FRAME_EVERY,
+    RejoinOutcome, Why, classify_rejoin, key_interval, own_vendor, throttled,
 };
 use super::{FrameSink, Frames, Request, WatchState};
 use crate::error::AppError;
@@ -63,23 +63,32 @@ fn throttled_request_reports_when_due() {
 
 #[test]
 fn published_schedules_key_check() {
+    let g = Gate::new();
+    let mut retry = KeyCheck::default();
     let now = tokio::time::Instant::now();
-    assert_eq!(check_key_later(None, now), Some(now + KEY_CHECK_AFTER));
+    retry.schedule(&g, now);
+    assert_eq!(retry.deadline(), Some(now + KEY_CHECK_AFTER));
     let earlier = now + Duration::from_millis(500);
-    assert_eq!(check_key_later(Some(earlier), now), Some(earlier));
+    retry.defer(&g, Some(earlier));
+    retry.schedule(&g, now);
+    assert_eq!(retry.deadline(), Some(earlier));
     assert!(KEY_CHECK_AFTER < AGORA_REJOIN_EVERY);
 }
 
 #[test]
-fn key_overdue_only_while_playing_and_gated() {
+fn key_overdue_only_while_subscribed_and_gated() {
     let g = Gate::new();
+    let mut retry = KeyCheck::default();
     g.pass(true);
     g.need_key();
-    assert!(key_overdue(&g, false, false));
-    assert!(!key_overdue(&g, true, false));
-    assert!(!key_overdue(&g, false, true));
+    for (paused, subscribed) in [(false, true), (true, true), (false, false)] {
+        retry.schedule(&g, tokio::time::Instant::now());
+        assert_eq!(retry.take(&g, paused, subscribed), !paused && subscribed);
+        assert_eq!(retry.deadline(), None);
+    }
+    retry.schedule(&g, tokio::time::Instant::now());
     g.pass(true);
-    assert!(!key_overdue(&g, false, false));
+    assert!(!retry.take(&g, false, true));
 }
 
 #[test]
@@ -191,17 +200,17 @@ fn replay_keeps_order_with_concurrent_frames() {
 }
 
 #[test]
-fn resume_rearms_first_frame_while_waiting() {
+fn resume_uses_a_frame_already_delivered_while_paused() {
     let g = Gate::new();
-    assert_eq!(g.pass(true), (true, false));
-    g.want_frame(true);
-    assert_eq!(g.pass(false), (true, true));
-    rearm(&g, true, true);
+    assert!(!g.playing());
+    assert_eq!(g.pass(true), (true, true));
+    assert!(g.playing());
     assert_eq!(g.pass(false), (true, false));
-    rearm(&g, false, false);
-    assert_eq!(g.pass(false), (true, false));
-    rearm(&g, false, true);
-    assert_eq!(g.pass(false), (true, true));
+    g.need_key();
+    assert!(!g.playing());
+    assert_eq!(g.pass(false), (false, false));
+    assert_eq!(g.pass(true), (true, true));
+    assert!(g.playing());
 }
 
 fn msg(key: bool, len: usize) -> Vec<u8> {
@@ -275,12 +284,10 @@ fn no_replay_without_cache() {
 fn gate_waits_for_key_and_reports_first_frame() {
     let g = Gate::new();
     assert_eq!(g.pass(false), (false, false));
+    assert_eq!(g.pass(true), (true, true));
     assert_eq!(g.pass(true), (true, false));
-    g.want_frame(true);
-    assert_eq!(g.pass(false), (true, true));
     assert_eq!(g.pass(false), (true, false));
     g.need_key();
-    g.want_frame(true);
     assert_eq!(g.pass(false), (false, false));
     assert_eq!(g.pass(true), (true, true));
 }
@@ -304,7 +311,7 @@ fn frames_keep_flowing_across_redirect() {
     frames.send(vec![0, 3]).unwrap();
     assert_eq!(*got.lock().unwrap(), vec![1, 2, 13]);
     let g = Gate::new();
-    assert_eq!(g.pass(true), (true, false));
+    assert_eq!(g.pass(true), (true, true));
     assert_eq!(g.pass(false), (true, false));
 }
 

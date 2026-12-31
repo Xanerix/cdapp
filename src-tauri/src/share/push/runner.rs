@@ -123,7 +123,7 @@ async fn live(
     log::info!(
         "屏幕共享已发布：{width}x{height} {} 帧 {} kbps",
         req.tier.frame_rate,
-        push.kbps
+        fit::kbps(push.encoding.max_bitrate)
     );
     sink(ShareEvent::Live {
         width,
@@ -239,7 +239,8 @@ async fn on_event(
         Some(Event::SizeChanged { .. }) => {
             let next = fit::fit(req.tier.resolution, push.read_source(req));
             if next != push.size {
-                push.encode(next, req.tier.frame_rate).await?;
+                push.encode(next, req.tier.frame_rate, push.encoding)
+                    .await?;
                 log::info!("屏幕共享编码尺寸改为 {}x{}", next.0, next.1);
             }
         }
@@ -258,7 +259,7 @@ async fn on_event(
             state: VIDEO_FAILED,
             error,
         }) => return Err(AppError::Other(format!("屏幕采集已停止：{error}"))),
-        Some(Event::SourceGone) => return Err(AppError::Other("共享的窗口已关闭".into())),
+        Some(Event::SourceGone) => return Err(req.source_gone()),
         Some(Event::Paused(paused)) => {
             if let Err(e) = push.call(move |l| l.pause(paused)).await {
                 log::warn!("切换屏幕共享暂停状态失败：{e}");

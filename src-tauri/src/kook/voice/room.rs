@@ -58,24 +58,6 @@ impl Room {
             .map(|c| c.ssrc)
     }
 
-    pub(super) fn quiet_tracks(
-        &self,
-        tracks: &HashMap<u32, (std::time::Instant, u64)>,
-        since: std::time::Instant,
-        now: std::time::Instant,
-        after: std::time::Duration,
-    ) -> Vec<u32> {
-        self.consumers
-            .iter()
-            .filter(|c| !c.closed && !self.paused.contains(&c.id))
-            .filter(|c| {
-                let last = tracks.get(&c.ssrc).map_or(since, |(t, _)| *t);
-                now.saturating_duration_since(last) >= after
-            })
-            .map(|c| c.ssrc)
-            .collect()
-    }
-
     pub(super) fn describe(
         &self,
         tracks: &HashMap<u32, (std::time::Instant, u64)>,
@@ -228,53 +210,6 @@ mod tests {
     use crate::kook::voice::health::Quality;
     use crate::kook::voice::testing::*;
     use crate::kook::voice::*;
-
-    #[test]
-    fn quiet_tracks_skip_paused_and_closed() {
-        use std::time::{Duration, Instant};
-        let (sink, _) = recorder();
-        let mut room = Room::default();
-        let p = params();
-        let t0 = Instant::now();
-        let after = Duration::from_secs(10);
-        let (early, late) = (t0 + Duration::from_secs(9), t0 + Duration::from_secs(11));
-        let mut tracks = HashMap::new();
-        room.on_request("newConsumer", &new_consumer("c1", "u1", 11), &p);
-        assert_eq!(
-            room.quiet_tracks(&tracks, t0, early, after),
-            Vec::<u32>::new()
-        );
-        assert_eq!(room.quiet_tracks(&tracks, t0, late, after), vec![11]);
-        tracks.insert(11, (t0 + Duration::from_secs(5), 3));
-        assert_eq!(
-            room.quiet_tracks(&tracks, t0, late, after),
-            Vec::<u32>::new()
-        );
-        tracks.insert(11, (t0, 3));
-        assert_eq!(room.quiet_tracks(&tracks, t0, late, after), vec![11]);
-        room.on_notification("consumerPaused", &json!({"consumerId": "c1"}), &p, &sink);
-        assert_eq!(
-            room.quiet_tracks(&tracks, t0, late, after),
-            Vec::<u32>::new(),
-            "暂停的音轨不记录"
-        );
-        room.on_notification("consumerResumed", &json!({"consumerId": "c1"}), &p, &sink);
-        assert_eq!(room.quiet_tracks(&tracks, t0, late, after), vec![11]);
-        room.on_notification("consumerClosed", &json!({"consumerId": "c1"}), &p, &sink);
-        assert_eq!(
-            room.quiet_tracks(&tracks, t0, late, after),
-            Vec::<u32>::new(),
-            "关闭的音轨不记录"
-        );
-        let mut paused = new_consumer("c2", "u2", 12);
-        paused["producerPaused"] = json!(true);
-        room.on_request("newConsumer", &paused, &p);
-        assert_eq!(
-            room.quiet_tracks(&tracks, t0, late, after),
-            Vec::<u32>::new(),
-            "以暂停状态加入的音轨不记录"
-        );
-    }
 
     #[test]
     fn link_meter_uses_down_loss_delta() {

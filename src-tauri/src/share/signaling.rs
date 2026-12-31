@@ -42,10 +42,28 @@ impl std::fmt::Debug for RoomCredentials {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Simulcast {
+    #[default]
+    SdkDefault,
+    Disabled,
+    Auto {
+        resolution: u32,
+        frame_rate: u32,
+        bitrate: u64,
+    },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LiveEncoding {
+    pub max_bitrate: u64,
+    pub simulcast: Simulcast,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveGrant {
     pub vendor: Vendor,
-    pub max_bitrate: u64,
+    pub encoding: LiveEncoding,
     pub credentials: RoomCredentials,
     pub rtc_user_id: Option<String>,
 }
@@ -90,7 +108,12 @@ pub trait ShareSignaling: Send + Sync + 'static {
     /// # Errors
     ///
     /// 请求改档失败时返回错误。
-    async fn update_live(&self, channel_id: &str, user_id: &str, tier: Tier) -> AppResult<u64>;
+    async fn update_live(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        tier: Tier,
+    ) -> AppResult<LiveEncoding>;
 
     /// # Errors
     ///

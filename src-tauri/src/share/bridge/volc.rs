@@ -123,13 +123,16 @@ mod tests {
         load(Path::new(&dir)).unwrap();
         assert!(version().starts_with("3.58"));
         let list = sources().unwrap();
-        assert!(
-            list.iter()
-                .any(|s| s.kind == SourceKind::Screen && s.primary)
-        );
-        for s in list.iter().filter(|s| s.kind == SourceKind::Screen) {
-            println!("{} {}x{} primary={}", s.name, s.width, s.height, s.primary);
-        }
         stop();
+        let displays = list
+            .iter()
+            .filter(|s| s.kind == SourceKind::Screen && s.name.starts_with(r"\\.\DISPLAY"));
+        assert!(displays.clone().any(|s| s.primary));
+        for s in displays {
+            assert_eq!(
+                crate::share::source::size(s.kind, s.id),
+                Some((s.width, s.height))
+            );
+        }
     }
 }

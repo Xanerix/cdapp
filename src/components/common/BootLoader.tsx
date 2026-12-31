@@ -2,6 +2,14 @@ import { Show, createSignal, onCleanup, onMount } from "solid-js";
 import { api, type Saying } from "../../lib/api";
 import { startDisc } from "../../lib/discLoader";
 import { bootLabel } from "../../stores/sounds";
+import {
+  exitUpdateBoot,
+  startUpdateInstall,
+  updateBootActive,
+  updateBootLabel,
+  updateBootPercent,
+  updater,
+} from "../../stores/updater";
 
 const MAX = 300;
 
@@ -44,8 +52,12 @@ export default function BootLoader() {
     stop?.();
   });
 
+  const updating = () => updateBootActive();
+  const updateError = () => updating() && updater.phase === "error";
+  const percent = () => updateBootPercent();
+
   return (
-    <div class="boot-screen" role="status" aria-label="加载中">
+    <div class="boot-screen" role="status" aria-live="polite" aria-label={updating() ? "正在更新" : "加载中"}>
       <div class="boot-art">
         <div class="boot-disc" style={{ width: `${size}px`, height: `${size}px` }}>
           <Show when={!failed()} fallback={<img src="/logo-light.svg" alt="" draggable={false} />}>
@@ -64,7 +76,26 @@ export default function BootLoader() {
           </div>
         )}
       </Show>
-      <p class="boot-label">{bootLabel()}</p>
+      <Show when={updating()} fallback={<p class="boot-label">{bootLabel()}</p>}>
+        <div class="boot-progress">
+          <Show when={!updateError()}>
+            <div class="boot-track" aria-hidden="true">
+              <div
+                class="boot-fill"
+                classList={{ indeterminate: percent() === null }}
+                style={percent() === null ? undefined : { width: `${percent()}%` }}
+              />
+            </div>
+          </Show>
+          <p class="boot-label">{updateBootLabel()}</p>
+          <Show when={updateError()}>
+            <div class="boot-actions">
+              <button type="button" class="boot-btn alt" onClick={exitUpdateBoot}>返回</button>
+              <button type="button" class="boot-btn primary" onClick={() => void startUpdateInstall()}>重试</button>
+            </div>
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }

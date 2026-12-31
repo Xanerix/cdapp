@@ -324,7 +324,7 @@ mod resolver_tests {
     use super::*;
     use crate::error::{AppError, AppResult};
     use crate::share::bridge::Vendor;
-    use crate::share::signaling::{LiveGrant, RoomCredentials, Tier, WatchGrant};
+    use crate::share::signaling::{LiveEncoding, LiveGrant, RoomCredentials, Tier, WatchGrant};
 
     struct HangingSignaling {
         started: AtomicUsize,
@@ -348,7 +348,7 @@ mod resolver_tests {
             Err(AppError::Other("unused".into()))
         }
 
-        async fn update_live(&self, _: &str, _: &str, _: Tier) -> AppResult<u64> {
+        async fn update_live(&self, _: &str, _: &str, _: Tier) -> AppResult<LiveEncoding> {
             Err(AppError::Other("unused".into()))
         }
 

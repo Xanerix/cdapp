@@ -4,7 +4,7 @@ use tokio::sync::oneshot;
 use super::bridge::{SourceKind, Vendor};
 use super::loopback::Scope;
 use super::signaling::{Tier, ViewerInfo};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 mod driver;
 mod recovery;
@@ -40,6 +40,14 @@ pub struct Request {
 }
 
 impl Request {
+    fn source_gone(&self) -> AppError {
+        let message = match self.source_kind {
+            SourceKind::Window => "共享的窗口已关闭",
+            SourceKind::Screen => "共享的显示器已断开",
+        };
+        AppError::Other(message.into())
+    }
+
     fn audio_scope(&self) -> Scope {
         match self.source_kind {
             SourceKind::Screen => Scope::Exclude(std::process::id()),

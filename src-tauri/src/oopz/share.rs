@@ -8,8 +8,8 @@ use super::api::{OopzApi, parse_rtc_binding};
 use super::cache::{CachedPerson, OopzCache};
 use crate::error::{AppError, AppResult};
 use crate::share::signaling::{
-    LiveGrant, RoomCredentials, ShareSignaling, Tier, Vendor, ViewerInfo, ViewerProtocol,
-    WatchGrant,
+    LiveEncoding, LiveGrant, RoomCredentials, ShareSignaling, Tier, Vendor, ViewerInfo,
+    ViewerProtocol, WatchGrant,
 };
 
 const MISSING_PID_TTL: Duration = Duration::from_secs(60);
@@ -290,13 +290,21 @@ impl ShareSignaling for OopzShareSignaling {
         }
         Ok(LiveGrant {
             vendor: Vendor::Agora,
-            max_bitrate,
+            encoding: LiveEncoding {
+                max_bitrate,
+                ..LiveEncoding::default()
+            },
             credentials,
             rtc_user_id: Some(self.self_pid.clone()),
         })
     }
 
-    async fn update_live(&self, channel_id: &str, user_id: &str, tier: Tier) -> AppResult<u64> {
+    async fn update_live(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        tier: Tier,
+    ) -> AppResult<LiveEncoding> {
         let (w, h, fps, max_bitrate) = Self::tier_dims(tier);
         let _ = self
             .api
@@ -317,7 +325,10 @@ impl ShareSignaling for OopzShareSignaling {
         if let Ok(mut g) = self.last_tier.lock() {
             *g = Some(tier);
         }
-        Ok(max_bitrate)
+        Ok(LiveEncoding {
+            max_bitrate,
+            ..LiveEncoding::default()
+        })
     }
 
     async fn refresh_live(&self, channel_id: &str, _vendor: Vendor) -> AppResult<RoomCredentials> {

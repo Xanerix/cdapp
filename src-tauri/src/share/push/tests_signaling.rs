@@ -4,8 +4,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::bridge::{SourceKind, Vendor};
-use super::super::signaling::{ShareSignaling, Tier};
-use super::driver::{Push, STOP_REMOTE_TIMEOUT, fetch_renew_token, fetch_update_kbps, stop_remote};
+use super::super::signaling::{LiveEncoding, ShareSignaling, Tier};
+use super::driver::{Push, STOP_REMOTE_TIMEOUT, fetch_renew_token, stop_remote};
 use super::{Control, Request, Session, ShareEvent};
 use crate::error::{AppError, AppResult};
 
@@ -122,7 +122,10 @@ impl ShareSignaling for MockSignaling {
         }
         Ok(super::super::signaling::LiveGrant {
             vendor,
-            max_bitrate: 3_200_000,
+            encoding: LiveEncoding {
+                max_bitrate: 3_200_000,
+                ..LiveEncoding::default()
+            },
             credentials: super::super::signaling::RoomCredentials {
                 app_id: "app".into(),
                 channel_name: "room".into(),
@@ -132,12 +135,20 @@ impl ShareSignaling for MockSignaling {
         })
     }
 
-    async fn update_live(&self, channel_id: &str, user_id: &str, tier: Tier) -> AppResult<u64> {
+    async fn update_live(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        tier: Tier,
+    ) -> AppResult<LiveEncoding> {
         self.calls.lock().unwrap().push(format!(
             "update:{channel_id}:{user_id}:{}p{}",
             tier.resolution, tier.frame_rate
         ));
-        Ok(4_500_000)
+        Ok(LiveEncoding {
+            max_bitrate: 4_500_000,
+            ..LiveEncoding::default()
+        })
     }
 
     async fn refresh_live(
@@ -204,6 +215,14 @@ fn sample_request() -> Request {
     }
 }
 
+#[test]
+fn stopped_capture_reports_the_selected_source() {
+    let mut req = sample_request();
+    assert_eq!(req.source_gone().to_string(), "共享的显示器已断开");
+    req.source_kind = SourceKind::Window;
+    assert_eq!(req.source_gone().to_string(), "共享的窗口已关闭");
+}
+
 #[tokio::test]
 async fn mock_signaling_drives_push_update_refresh_and_stop() {
     let sig = Arc::new(MockSignaling::default());
@@ -213,10 +232,15 @@ async fn mock_signaling_drives_push_update_refresh_and_stop() {
         frame_rate: 60,
         mode: 0,
     };
-    assert_eq!(
-        fetch_update_kbps(sig.as_ref(), &req, tier).await.unwrap(),
-        4500
+    let mut request = req.clone();
+    let mut push = Push::default();
+    assert!(
+        super::driver::update(sig.as_ref(), &mut request, tier, &mut push)
+            .await
+            .is_err()
     );
+    assert_eq!(request.tier, req.tier);
+    assert_eq!(push.encoding, LiveEncoding::default());
     assert_eq!(
         fetch_renew_token(sig.as_ref(), &req, Vendor::Agora)
             .await

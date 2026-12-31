@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::api::Api;
 use crate::error::{AppError, AppResult};
+use crate::share::signaling::{LiveEncoding, Simulcast};
 pub use crate::share::signaling::{
     LiveGrant, RoomCredentials, ShareSignaling, Tier, Vendor, WatchGrant,
 };
@@ -11,7 +12,7 @@ pub type VolcOptions = RoomCredentials;
 #[derive(Debug, Clone)]
 pub struct Live {
     pub vendor: String,
-    pub max_bitrate: u64,
+    pub encoding: LiveEncoding,
     pub options: Option<VolcOptions>,
 }
 
@@ -23,20 +24,40 @@ fn options_key(vendor: &str) -> &'static str {
     }
 }
 
+fn medium_layer(v: &Value) -> Option<Simulcast> {
+    let layer = v.get("medium_layer_options")?;
+    let resolution = u16::try_from(layer.get("resolution")?.as_u64()?).ok()?;
+    let frame_rate = u32::try_from(layer.get("frame_rate")?.as_u64()?).ok()?;
+    let bitrate = layer.get("bitrate")?.as_u64()?;
+    (resolution >= 2 && frame_rate > 0 && bitrate >= 1000).then_some(Simulcast::Auto {
+        resolution: u32::from(resolution),
+        frame_rate,
+        bitrate,
+    })
+}
+
+fn parse_encoding(v: &Value, missing: &str) -> AppResult<LiveEncoding> {
+    let max_bitrate = v
+        .get("max_bitrate")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| AppError::Format(missing.into()))?;
+    Ok(LiveEncoding {
+        max_bitrate,
+        simulcast: medium_layer(v).unwrap_or(Simulcast::Disabled),
+    })
+}
+
 fn parse_live(v: &Value) -> AppResult<Live> {
     let vendor = v
         .get("vendor")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let max_bitrate = v
-        .get("max_bitrate")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| AppError::Format("开播响应缺少码率".into()))?;
+    let encoding = parse_encoding(v, "开播响应缺少码率")?;
     let options = parse_options(v, options_key(&vendor))?;
     Ok(Live {
         vendor,
-        max_bitrate,
+        encoding,
         options,
     })
 }
@@ -137,21 +158,30 @@ impl Api {
     ///
     /// 不在语音中为 40000，无连接权限为 HTTP 403，厂商未知或凭据缺失时返回错误。
     pub async fn go_live_watch(&self, channel_id: &str, liver: &str) -> AppResult<Watch> {
-        let v = self
-            .post(
-                "/api/v3/gateway/go-live",
-                &json!({
-                    "support_agora": true,
-                    "support_volc": true,
-                    "ip_discovery": [],
-                    "role": "audience",
-                    "channel_id": channel_id,
-                    "live_user_id": liver,
-                    "resolution": 720,
-                    "frame_rate": 30,
-                }),
-            )
-            .await?;
+        let body = json!({
+            "support_agora": true,
+            "support_volc": true,
+            "ip_discovery": [],
+            "role": "audience",
+            "channel_id": channel_id,
+            "live_user_id": liver,
+            "resolution": 720,
+            "frame_rate": 30,
+        });
+        let request = || self.post("/api/v3/gateway/go-live", &body);
+        let deadline = tokio::time::Instant::now() + super::api::REQUEST_TIMEOUT;
+        let v = match request().await {
+            Err(AppError::Http(e))
+                if e.status().is_none()
+                    && (e.is_connect() || e.is_request() || e.is_body() || e.is_timeout())
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::timeout_at(deadline, request())
+                    .await
+                    .unwrap_or(Err(AppError::Http(e)))?
+            }
+            other => other?,
+        };
         parse_watch(&v)
     }
 
@@ -163,7 +193,7 @@ impl Api {
         channel_id: &str,
         user_id: &str,
         tier: Tier,
-    ) -> AppResult<u64> {
+    ) -> AppResult<LiveEncoding> {
         let v = self
             .post(
                 "/api/v3/gateway/go-live-update",
@@ -176,9 +206,7 @@ impl Api {
                 }),
             )
             .await?;
-        v.get("max_bitrate")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| AppError::Format("改档响应缺少码率".into()))
+        parse_encoding(&v, "改档响应缺少码率")
     }
 
     /// # Errors
@@ -216,13 +244,18 @@ impl ShareSignaling for Api {
             .ok_or_else(|| AppError::Other("当前账号分配的分享服务暂不支持".into()))?;
         Ok(LiveGrant {
             vendor,
-            max_bitrate: got.max_bitrate,
+            encoding: got.encoding,
             credentials,
             rtc_user_id: None,
         })
     }
 
-    async fn update_live(&self, channel_id: &str, user_id: &str, tier: Tier) -> AppResult<u64> {
+    async fn update_live(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        tier: Tier,
+    ) -> AppResult<LiveEncoding> {
         self.go_live_update(channel_id, user_id, tier).await
     }
 
@@ -261,6 +294,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_or_invalid_medium_layer_disables_sdk_defaults() {
+        let mut data = json!({"vendor":"agora","max_bitrate":2_850_000});
+        let single = LiveEncoding {
+            max_bitrate: 2_850_000,
+            simulcast: Simulcast::Disabled,
+        };
+        assert_eq!(parse_live(&data).unwrap().encoding, single);
+        for layer in [
+            Value::Null,
+            json!({}),
+            json!({"resolution":720,"frame_rate":0,"bitrate":2_850_000}),
+            json!({"resolution":720,"frame_rate":30,"bitrate":0}),
+            json!({"resolution":-1,"frame_rate":30,"bitrate":2_850_000}),
+            json!({"resolution":u32::MAX,"frame_rate":30,"bitrate":2_850_000}),
+            json!({"resolution":720,"frame_rate":"30","bitrate":2_850_000}),
+        ] {
+            data["medium_layer_options"] = layer;
+            assert_eq!(parse_live(&data).unwrap().encoding, single);
+        }
+    }
+
+    #[test]
     fn parses_go_live() {
         let v = json!({
             "vendor": "volc", "gateway_url": "", "max_bitrate": 2_850_000, "max_bitrate_h265": 2_280_000,
@@ -270,7 +325,7 @@ mod tests {
         });
         let l = parse_live(&v).unwrap();
         assert_eq!(l.vendor, "volc");
-        assert_eq!(l.max_bitrate, 2_850_000);
+        assert_eq!(l.encoding.max_bitrate, 2_850_000);
         let o = l.options.unwrap();
         assert_eq!(
             (o.app_id.as_str(), o.channel_name.as_str(), o.token.as_str()),

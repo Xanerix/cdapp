@@ -3,7 +3,7 @@
   "app": {
     "windows": [
       {
-        "title": "cdapp",
+        "title": "CD",
         "width": 1360,
         "height": 860,
         "minWidth": 800,
@@ -19,5 +19,31 @@
         }
       }
     ]
+  },
+  "bundle": {
+    "targets": [
+      "nsis"
+    ],
+    "windows": {
+      "allowDowngrades": true,
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "nsis/sidebar.bmp",
+        "headerImage": "nsis/header.bmp",
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
+        "customLanguageFiles": {
+          "SimpChinese": "nsis/SimpChinese.nsh"
+        },
+        "displayLanguageSelector": false
+      }
+    }
   }
 }

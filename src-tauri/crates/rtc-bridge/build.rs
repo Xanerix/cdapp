@@ -32,6 +32,9 @@ fn volc_bridge() -> PathBuf {
         "volc_core.cpp",
         "volc_live.cpp",
         "volc_watch.cpp",
+        "window_capture.cpp",
+        "window_capture.h",
+        "window_i420.h",
         "volc_internal.h",
         "volc_bridge.h",
         "share_bridge.h",
@@ -45,10 +48,11 @@ fn volc_bridge() -> PathBuf {
 
     cc::Build::new()
         .cpp(true)
-        .std("c++17")
+        .std("c++20")
         .file(native.join("volc_core.cpp"))
         .file(native.join("volc_live.cpp"))
         .file(native.join("volc_watch.cpp"))
+        .file(native.join("window_capture.cpp"))
         .include(&native)
         .include(&include)
         .include(include.join("rtc"))
@@ -73,9 +77,11 @@ fn agora_bridge(native: &Path) {
     for f in [
         "agora_core.cpp",
         "agora_live.cpp",
+        "agora_preview.cpp",
         "agora_watch.cpp",
         "agora_voice.cpp",
         "agora_internal.h",
+        "agora_preview.h",
         "agora_bridge.h",
         "volc_bridge.h",
         "share_bridge.h",
@@ -85,9 +91,10 @@ fn agora_bridge(native: &Path) {
 
     cc::Build::new()
         .cpp(true)
-        .std("c++17")
+        .std("c++20")
         .file(native.join("agora_core.cpp"))
         .file(native.join("agora_live.cpp"))
+        .file(native.join("agora_preview.cpp"))
         .file(native.join("agora_watch.cpp"))
         .file(native.join("agora_voice.cpp"))
         .include(native)
@@ -96,6 +103,8 @@ fn agora_bridge(native: &Path) {
         .flag("/EHsc")
         .warnings(true)
         .compile("agora_bridge");
+    println!("cargo:rustc-link-lib=dylib=d3d11");
+    println!("cargo:rustc-link-lib=dylib=windowsapp");
 }
 
 const VOLC_HINT: &str = "运行 git submodule update --init third_party/VolcEngineRTC，或用环境变量 CDAPP_VOLC_SDK 指定 SDK 目录";

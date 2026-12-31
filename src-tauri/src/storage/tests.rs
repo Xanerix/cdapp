@@ -235,3 +235,37 @@ fn move_file_and_fallback_write_atomically_with_private_flag() {
 
     fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn open_retries_lock_briefly_when_previous_instance_is_exiting() {
+    let base = temp("lock-retry");
+    let fixed = base.join("fixed");
+    let root = base.join("data");
+    fs::create_dir_all(&root).unwrap();
+    let holder = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join(LOCK))
+        .unwrap();
+    holder.try_lock().unwrap();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        drop(holder);
+    });
+
+    let opened = open(&fixed, &root, &root);
+    releaser.join().unwrap();
+    assert_eq!(opened.status, Status::Ready);
+    drop(opened);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn is_busy_or_frozen_reflects_write_gate_lock() {
+    assert!(!is_busy_or_frozen());
+    let guard = GATE.write().unwrap();
+    assert!(is_busy_or_frozen());
+    drop(guard);
+    assert!(!is_busy_or_frozen());
+}

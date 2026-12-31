@@ -59,7 +59,15 @@ int32_t agora_live_start(const volc_live* live, volc_event_fn cb, share_peer_fn 
 
 int32_t agora_publish(int32_t* sdk_rc);
 
-int32_t agora_encoder(int32_t width, int32_t height, int32_t frame_rate, int32_t max_kbps, int32_t* sdk_rc);
+typedef struct {
+    int32_t width;
+    int32_t height;
+    int32_t frame_rate;
+    int32_t kbps;
+} agora_video_layer;
+
+int32_t agora_encoder(int32_t width, int32_t height, int32_t frame_rate, int32_t max_kbps,
+                      const agora_video_layer* secondary, int32_t* sdk_rc);
 
 int32_t agora_token(const char* token, int32_t* sdk_rc);
 

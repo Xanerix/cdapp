@@ -30,6 +30,11 @@ enum {
 };
 
 enum {
+    SHARE_SOURCE_WINDOW = 1,
+    SHARE_SOURCE_SCREEN = 2,
+};
+
+enum {
     SHARE_EV_ROOM_STATE = 1,
     SHARE_EV_FIRST_FRAME = 2,
     SHARE_EV_SIZE_CHANGED = 3,
@@ -39,6 +44,7 @@ enum {
     SHARE_EV_VIDEO_STATE = 7,
     SHARE_EV_SOURCE_GONE = 8,
     SHARE_EV_PAUSED = 9,
+    SHARE_EV_CAPTURE_MODE = 10,
 };
 
 enum {
@@ -50,6 +56,7 @@ enum {
     SHARE_WEV_ENDED = 6,
     SHARE_WEV_PAUSED = 7,
     SHARE_WEV_PEERS_RESET = 8,
+    SHARE_WEV_RECONNECTING = 9,
 };
 
 enum {

@@ -7,6 +7,7 @@ import { api, errorText, type ShareViewer, type WatchEvent } from "../lib/api";
 import { logWarn } from "../lib/diag";
 import { PIP_EVENT, type PipMessage } from "../lib/pip";
 import { ScreenDecoder } from "../lib/screenDecoder";
+import { supportsPlayer, VolcPlayer } from "../lib/volcPlayer";
 import { liveOf } from "./session";
 import { channelPlatform } from "./session/state";
 import { share } from "./share";
@@ -47,17 +48,20 @@ export async function toggleShareMute(userId: string) {
   await setShareVolume(userId, shareMuteTarget(userId));
 }
 
+let player: VolcPlayer | null = null;
 let decoder: ScreenDecoder | null = null;
 let canvasEl: HTMLCanvasElement | null = null;
 export function attachCanvas(canvas: HTMLCanvasElement) {
   canvasEl = canvas;
   decoder?.attach(canvas);
+  player?.attach(canvas);
 }
 
 export function detachCanvas(canvas: HTMLCanvasElement) {
   if (canvasEl !== canvas) return;
   canvasEl = null;
   decoder?.attach(null);
+  player?.attach(null);
 }
 
 export async function watchFromList(userId: string) {
@@ -88,6 +92,7 @@ function ensureListener() {
       if (!currentPip(payload.generation, payload.seq)) return;
       if (payload.action === "ready") {
         pipReady = payload.seq;
+        player?.pip(pipReady);
         clearPipTimer();
         return;
       }
@@ -149,6 +154,11 @@ function reset(error: string | null = null) {
   clearPipTimer();
   pipOpen = 0;
   pipReady = 0;
+  if (player) {
+    const closed = player.close();
+    player = null;
+    void serial(() => closed);
+  }
   decoder?.close();
   decoder = null;
   early = [];
@@ -207,9 +217,14 @@ export async function startWatch(channelId: string, userId: string) {
   try {
     const sent = shareVolumeOf(userId);
     const platform = voice.channelId === channelId ? voicePlatform() : channelPlatform(channelId);
+    const next = platform === "kook" && userId !== voice.me?.id && supportsPlayer()
+      ? new VolcPlayer(api.watchPlayerEvent, (width, height) => setWatch({ width, height }))
+      : null;
+    player = next;
+    next?.attach(canvasEl);
     const generation = await serial(async () => {
       await ensureListener();
-      return api.watchStart(channelId, userId, sent, ch, platform);
+      return api.watchStart(channelId, userId, sent, ch, platform, next?.channel);
     });
     if (decoder !== dec) return;
     setWatch("generation", generation);
@@ -267,6 +282,7 @@ export async function setWatchMode(mode: WatchMode) {
   const from = watch.mode;
   setWatch("mode", mode);
   if (from === "pip") {
+    player?.pip(0);
     clearPipTimer();
     pipReady = 0;
     pipOpen = 0;

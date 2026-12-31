@@ -470,4 +470,9 @@ impl OopzSink {
             log::warn!("清理 OOPZ 动态失败：{e}");
         }
     }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn resume(&mut self) {
+        self.suppressed_sig = None;
+    }
 }

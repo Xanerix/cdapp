@@ -1,0 +1,63 @@
+name: Mirror Sync
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Mirror channel to sync
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - stable
+          - nightly
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Sync GitHub Release to CNB mirror
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "CNB_TOKEN secret is not configured" >&2
+            exit 1
+          fi
+          ARGS=(
+            scripts/cnb.ts sync-github
+            --github-repo "$GITHUB_REPO"
+            --event "$EVENT_NAME"
+          )
+          if [ -n "$INPUT_CHANNEL" ]; then
+            ARGS+=(--channel "$INPUT_CHANNEL")
+          fi
+          if [ -n "$RELEASE_TAG" ]; then
+            ARGS+=(--release-tag "$RELEASE_TAG")
+          fi
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--is-prerelease true)
+          fi
+          bun "${ARGS[@]}"

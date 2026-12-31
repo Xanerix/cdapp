@@ -6,7 +6,9 @@ use tauri::{AppHandle, Emitter};
 use super::super::{AppState, VoiceState};
 use super::push::ensure_vendor_ready;
 use crate::error::{AppError, AppResult};
-use crate::share::watch::{Request, Session, StateSink, WatchState as WatchSessionState};
+use crate::share::watch::{
+    PlayerCommand, PlayerSink, Request, Session, StateSink, WatchState as WatchSessionState,
+};
 
 #[derive(Default)]
 pub struct WatchSlot {
@@ -30,14 +32,17 @@ pub(super) async fn start(
     liver: String,
     volume: u16,
     frames: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+    player: Option<tauri::ipc::Channel<PlayerCommand>>,
     app: AppHandle,
     state: &Mutex<AppState>,
     voice: &VoiceState,
     watch: &WatchState,
 ) -> AppResult<u64> {
-    start_inner(channel_id, liver, volume, frames, app, state, voice, watch)
-        .await
-        .inspect_err(|e| log::warn!("观看屏幕共享失败：{e}"))
+    start_inner(
+        channel_id, liver, volume, frames, player, app, state, voice, watch,
+    )
+    .await
+    .inspect_err(|e| log::warn!("观看屏幕共享失败：{e}"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -46,6 +51,7 @@ async fn start_inner(
     liver: String,
     volume: u16,
     frames: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+    player: Option<tauri::ipc::Channel<PlayerCommand>>,
     app: AppHandle,
     state: &Mutex<AppState>,
     voice: &VoiceState,
@@ -94,7 +100,14 @@ async fn start_inner(
             .map_err(|e| e.to_string())
     });
     log::info!("开始观看屏幕共享");
-    slot.session = Some(Session::start(
+    let player = player
+        .filter(|_| {
+            cfg!(volc_web)
+                && platform == crate::platform::Platform::Kook
+                && liver != prepared.user_id
+        })
+        .map(|channel| Box::new(move |msg| channel.send(msg).is_ok()) as PlayerSink);
+    slot.session = Some(Session::with_player(
         prepared.signaling,
         Request {
             channel_id,
@@ -104,7 +117,7 @@ async fn start_inner(
         },
         generation,
         sink,
-        frame_sink,
+        (frame_sink, player),
         Box::pin(voice_ended.wait()),
         rebuilt,
     ));

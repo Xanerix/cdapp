@@ -1,4 +1,5 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import CircleArrowUp from "lucide-solid/icons/circle-arrow-up";
 import CircleDot from "lucide-solid/icons/circle-dot";
 import Gamepad2 from "lucide-solid/icons/gamepad-2";
 import HardDrive from "lucide-solid/icons/hard-drive";
@@ -18,11 +19,13 @@ import { effects, setEffectVolume } from "../../stores/effects";
 import ActivitySettings from "./ActivitySettings";
 import StorageSettings from "./StorageSettings";
 import HotkeySettings from "./HotkeySettings";
+import UpdateSettings from "./UpdateSettings";
 import { Note, Row, Section, Select, Slider, Switch } from "./parts";
 import type { DenoiseMode } from "../../lib/api";
 import { setThemeMode, themeError, themeMode, type ThemeMode } from "../../stores/theme";
+import { updateAvailable } from "../../stores/updater";
 
-type Page = "account" | "activity" | "voice" | "appearance" | "hotkey" | "storage";
+type Page = "account" | "activity" | "voice" | "appearance" | "hotkey" | "storage" | "update";
 const PAGES: { id: Page; name: string; group: string; icon: () => JSX.Element }[] = [
   { id: "account", name: "账号设置", group: "个人设置", icon: () => <User size={18} /> },
   { id: "activity", name: "动态", group: "个人设置", icon: () => <Gamepad2 size={18} /> },
@@ -30,6 +33,7 @@ const PAGES: { id: Page; name: string; group: string; icon: () => JSX.Element }[
   { id: "appearance", name: "外观", group: "应用设置", icon: () => <Palette size={18} /> },
   { id: "hotkey", name: "快捷键", group: "应用设置", icon: () => <Keyboard size={18} /> },
   { id: "storage", name: "数据存储", group: "应用设置", icon: () => <HardDrive size={18} /> },
+  { id: "update", name: "更新", group: "应用设置", icon: () => <CircleArrowUp size={18} /> },
 ];
 
 export default function Settings() {
@@ -127,6 +131,9 @@ export default function Settings() {
                   >
                     {x.icon()}
                     <span>{x.name}</span>
+                    <Show when={x.id === "update" && updateAvailable()}>
+                      <span class="st-nav-badge">新版本</span>
+                    </Show>
                   </button>
                 </>
               )}
@@ -154,6 +161,7 @@ export default function Settings() {
           <Show when={ui.settings === "appearance"}><AppearanceSettings /></Show>
           <Show when={ui.settings === "hotkey"}><HotkeySettings /></Show>
           <Show when={ui.settings === "storage"}><StorageSettings /></Show>
+          <Show when={ui.settings === "update"}><UpdateSettings /></Show>
         </div>
       </main>
 

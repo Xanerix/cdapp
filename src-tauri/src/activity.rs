@@ -110,6 +110,20 @@ pub async fn shutdown(app: &AppHandle) {
     }
 }
 
+#[cfg(desktop)]
+pub async fn pause_and_clear(app: &AppHandle) {
+    if let Some(rt) = app.try_state::<ActivityRuntime>() {
+        rt.pause_and_clear(app).await;
+    }
+}
+
+#[cfg(windows)]
+pub async fn resume(app: &AppHandle) {
+    if let Some(rt) = app.try_state::<ActivityRuntime>() {
+        rt.resume().await;
+    }
+}
+
 fn current_kook_token(app: &AppHandle) -> Option<String> {
     app.try_state::<Mutex<AppState>>()
         .and_then(|state| state.lock().ok().and_then(|s| s.token.clone()))

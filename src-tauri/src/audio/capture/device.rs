@@ -81,7 +81,7 @@ pub(super) fn classify(sig: Signal) -> Option<Next> {
         #[cfg(target_os = "macos")]
         Signal::Silent => Some(Next::Fail(
             MicStatus::Denied,
-            "麦克风没有输入。请在系统设置中允许 cdapp 使用麦克风".into(),
+            "麦克风没有输入。请在系统设置中允许 CD 使用麦克风".into(),
         )),
         #[cfg(not(target_os = "macos"))]
         Signal::Silent => {

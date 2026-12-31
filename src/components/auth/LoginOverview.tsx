@@ -36,7 +36,7 @@ export default function LoginOverview(p: {
     <div>
       <div class="brand-head">
         <img src="/icon.svg" alt="" width={56} height={56} draggable={false} />
-        <h1>登录 cdapp</h1>
+        <h1>登录 CD</h1>
         <p>非官方 KOOK 与 OOPZ 客户端</p>
       </div>
 
@@ -136,7 +136,7 @@ export default function LoginOverview(p: {
           aria-disabled={(!kookLogged() && !oopzLogged()) || p.entering()}
           onClick={p.onEnter}
         >
-          {p.entering() ? "进入中" : "进入 cdapp"}
+          {p.entering() ? "进入中" : "进入 CD"}
         </button>
       </div>
     </div>

@@ -28,6 +28,7 @@ mod sound;
 mod storage;
 #[cfg(test)]
 pub(crate) mod tests;
+mod updater;
 mod upload;
 mod voice;
 
@@ -49,6 +50,7 @@ pub use session::*;
 pub use share::*;
 pub use sound::*;
 pub use storage::*;
+pub use updater::*;
 pub use upload::*;
 pub use voice::*;
 

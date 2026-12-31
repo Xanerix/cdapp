@@ -122,6 +122,9 @@ pub(super) fn write_marker(root: &Path) -> io::Result<()> {
     write_raw(&root.join(MARKER), &bytes, false)
 }
 
+const LOCK_RETRIES: usize = 10;
+const LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
 fn acquire(root: &Path) -> Result<File, fs::TryLockError> {
     let f = fs::OpenOptions::new()
         .create(true)
@@ -129,8 +132,16 @@ fn acquire(root: &Path) -> Result<File, fs::TryLockError> {
         .write(true)
         .open(root.join(LOCK))
         .map_err(fs::TryLockError::Error)?;
-    f.try_lock()?;
-    Ok(f)
+    for attempt in 0..=LOCK_RETRIES {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(fs::TryLockError::WouldBlock) if attempt < LOCK_RETRIES => {
+                std::thread::sleep(LOCK_RETRY_DELAY);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(fs::TryLockError::WouldBlock)
 }
 
 pub(super) fn move_file(from: &Path, to: &Path, private: bool) {
