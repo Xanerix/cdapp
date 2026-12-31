@@ -31,6 +31,8 @@ pub(super) async fn restore_session(state: &Mutex<AppState>) -> AppResult<Restor
     match r {
         _ if superseded => Ok(Restore::None),
         Ok(me) => {
+            let me =
+                crate::kook::phone::profile(&me).map_err(|msg| AppError::Format(msg.into()))?;
             s.token = Some(token);
             s.gate.me = crate::kook::model::id_str(me.get("id"));
             if s.active_platform.is_none() {
@@ -70,7 +72,7 @@ where
                 Err(e @ AppError::Unauthorized(_)) => return Err(e),
                 Err(_) => fetch_me(token.clone()).await?,
             };
-            commit_kook_login(state, generation, token, &me, save_token)?;
+            let me = commit_kook_login(state, generation, token, &me, save_token)?;
             Ok(QrStatus::Confirmed { me: Some(me) })
         }
         (QrStatus::Confirmed { .. }, None) => Err(AppError::Format("登录响应缺少凭据".into())),

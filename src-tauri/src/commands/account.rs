@@ -47,19 +47,20 @@ pub(crate) fn commit_kook_login(
     token: String,
     me: &serde_json::Value,
     save: impl FnOnce(&str) -> AppResult<()>,
-) -> AppResult<()> {
+) -> AppResult<serde_json::Value> {
     let mut s = lock(state)?;
     if generation != s.kook_login_gen || s.token.is_some() {
         return Err(AppError::Cancelled);
     }
+    let user = crate::kook::phone::profile(me).map_err(|msg| AppError::Other(msg.to_owned()))?;
     save(&token)?;
     s.kook_login_qr = None;
     s.pending_qr_token = None;
     s.token = Some(token);
-    s.gate.me = crate::kook::model::id_str(me.get("id"));
+    s.gate.me = crate::kook::model::id_str(user.get("id"));
     s.active_platform = Some(crate::platform::Platform::Kook);
     sync_denoise_auth(&s);
-    Ok(())
+    Ok(user)
 }
 
 pub(crate) fn reset(s: &mut AppState) {

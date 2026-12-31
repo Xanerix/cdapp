@@ -77,7 +77,8 @@ fn allowed(url: &Url, hosts: &[&str]) -> bool {
         return false;
     };
     (url.scheme() == SCHEME && host == "localhost")
-        || (url.scheme() == "https" && (host == "kook-captcha.localhost" || hosts.contains(&host)))
+        || (url.scheme() == "https"
+            && (host == "kook-captcha.localhost" || (!host.contains('*') && hosts.contains(&host))))
 }
 
 struct WindowGuard {
@@ -216,7 +217,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     for (label, w) in app.webview_windows() {
                         if label.starts_with("kook-captcha-") {
-                            let _ = w.eval(r#"if (document.querySelector('[role=status]')?.textContent === '请完成下方验证') document.getElementById('cancel')?.click()"#);
+                            let _ = w.eval("if (document.querySelector('[role=status]')?.textContent === '请完成下方验证') document.getElementById('cancel')?.click()");
                         }
                     }
                 }
@@ -255,6 +256,18 @@ mod tests {
         assert!(policy.contains("default-src 'none'"));
         assert!(!policy.contains("ipc:"));
         assert!(!policy.contains("unsafe-eval"));
+    }
+
+    #[test]
+    fn yidun_dns_probe_is_never_a_navigation_target() {
+        let challenge = Challenge::from_settings(&json!({
+            "sms_captcha":{"provider":"yidun","params":{"instance":"abc"}}
+        }))
+        .unwrap();
+        for host in ["*.nstool.netease.com", "probe.nstool.netease.com"] {
+            let url = Url::parse(&format!("https://{host}/ip.js")).unwrap();
+            assert!(!allowed(&url, challenge.hosts()));
+        }
     }
 
     #[test]

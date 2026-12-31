@@ -28,12 +28,13 @@ impl<'a> Phone<'a> {
     }
 
     pub fn request_code(&self, proof: Value) -> Form {
+        let mut body = json!({
+            "mobile": self.number, "mobile_prefix": self.prefix, "type": "login",
+        });
+        body["sign2"] = proof;
         Form {
             path: "/api/v2/auth/phone-verification",
-            body: json!({
-                "mobile": self.number, "mobile_prefix": self.prefix,
-                "type": "login", "sign2": proof,
-            }),
+            body,
         }
     }
 
@@ -80,35 +81,41 @@ impl Form {
         if status >= 500 {
             return Err("KOOK 服务暂时不可用，请稍后重试");
         }
+        let verification_error = if sending {
+            "KOOK 未通过安全验证，请重试或改用密码登录"
+        } else {
+            "KOOK 要求进一步验证，请使用其他登录方式"
+        };
+        if status == 403 {
+            return Err(verification_error);
+        }
         if sending && bytes.is_empty() && (200..300).contains(&status) {
             return Ok(None);
         }
-        let body: Value = serde_json::from_slice(bytes).map_err(|_| "KOOK 响应异常，请稍后再试")?;
-        let code = body
-            .get("code")
-            .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
-            .unwrap_or_default();
+        let invalid_response = "KOOK 响应异常，请稍后再试";
+        let body: Value = serde_json::from_slice(bytes).map_err(|_| invalid_response)?;
+        if ["sign", "sign2", "captcha"]
+            .iter()
+            .any(|key| body["message"].get(*key).is_some())
+        {
+            return Err(verification_error);
+        }
+        let code = match body.get("code") {
+            None => 0,
+            Some(value) => value
+                .as_i64()
+                .or_else(|| value.as_str()?.parse().ok())
+                .ok_or(invalid_response)?,
+        };
         let invalid = !(200..300).contains(&status)
             || code != 0
             || body
                 .get("error")
                 .is_some_and(|v| !v.is_null() && v != false)
-            || body.get("success") == Some(&Value::Bool(false))
-            || body == false;
+            || body.get("success").is_some_and(|v| v != true)
+            || (sending && body.get("code").is_none() && body["success"] != true);
         if invalid {
             // Never surface arbitrary response text, which can echo a phone or credential.
-            let details = &body["message"];
-            if details.get("sign").is_some()
-                || details.get("sign2").is_some()
-                || details.get("captcha").is_some()
-                || status == 403
-            {
-                return Err(if sending {
-                    "KOOK 未通过安全验证，请重试或改用密码登录"
-                } else {
-                    "KOOK 要求进一步验证，请使用其他登录方式"
-                });
-            }
             if code == 429 {
                 return Err("请求过于频繁，请稍后再试");
             }
@@ -136,8 +143,8 @@ impl Form {
 
 pub fn profile(me: &Value) -> FormResult<Value> {
     let id = match &me["id"] {
-        Value::String(s) if !s.trim().is_empty() => s.clone(),
-        Value::Number(n) if n.is_u64() => n.to_string(),
+        Value::String(s) if !s.is_empty() && s.trim() == s && s != "0" => s.clone(),
+        Value::Number(n) if n.as_u64().is_some_and(|id| id > 0) => n.to_string(),
         _ => return Err("KOOK 账号信息不完整"),
     };
     let mut user = json!({ "id": id });
@@ -176,6 +183,60 @@ mod tests {
         assert!(request.response(204, b"").unwrap().is_none());
         assert!(request.response(429, b"").is_err());
         assert!(request.response(200, br#"{"code":1}"#).is_err());
+    }
+
+    #[test]
+    fn malformed_status_codes_do_not_start_a_cooldown_or_accept_a_token() {
+        let phone = Phone::new("10000000000", "+86").unwrap();
+        let request = phone.request_code(json!({"ticket":"fixture"}));
+        let login = phone.sms("001234").unwrap();
+        for code in [json!("INVALID_CAPTCHA"), json!(false), Value::Null] {
+            let body = json!({"code":code, "token":"fixture"}).to_string();
+            assert!(request.response(200, body.as_bytes()).is_err());
+            assert!(login.response(200, body.as_bytes()).is_err());
+        }
+        assert_eq!(request.response(200, br#"{"code":"0"}"#), Ok(None));
+    }
+
+    #[test]
+    fn sending_requires_explicit_success_and_preserves_verification_errors() {
+        let request = Phone::new("10000000000", "+86")
+            .unwrap()
+            .request_code(json!({}));
+        for body in [
+            "null",
+            "[]",
+            "{}",
+            "true",
+            r#"{"message":"failed"}"#,
+            r#"{"code":0,"success":false}"#,
+        ] {
+            assert!(request.response(200, body.as_bytes()).is_err(), "{body}");
+        }
+        for (status, body) in [
+            (403, ""),
+            (403, r#"{"code":"INVALID_CAPTCHA"}"#),
+            (200, r#"{"message":{"sign2":["invalid"]}}"#),
+            (
+                422,
+                r#"{"code":"INVALID_CAPTCHA","message":{"captcha":["invalid"]}}"#,
+            ),
+        ] {
+            assert!(
+                request
+                    .response(status, body.as_bytes())
+                    .unwrap_err()
+                    .contains("安全验证")
+            );
+        }
+        assert_eq!(request.response(200, br#"{"success":true}"#), Ok(None));
+    }
+
+    #[test]
+    fn profile_rejects_invalid_ids() {
+        for id in [json!(0), json!("0"), json!(" "), json!(-1), json!(1.5)] {
+            assert!(profile(&json!({"id": id})).is_err());
+        }
     }
 
     #[test]
@@ -227,7 +288,7 @@ mod tests {
         }
         assert!(profile(&json!({ "username": "x" })).is_err());
         let rich = profile(
-            &json!({"id":9007199254740993u64,"mobile":"private","avatar":false,"identify_num":4}),
+            &json!({"id":9_007_199_254_740_993_u64,"mobile":"private","avatar":false,"identify_num":4}),
         )
         .unwrap();
         assert_eq!(rich, json!({"id":"9007199254740993","identify_num":"4"}));

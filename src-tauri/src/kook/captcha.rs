@@ -4,6 +4,7 @@ use url::Url;
 pub(crate) const CALLBACK: &str = "kook-verify.localhost";
 const UNSUPPORTED: &str = "暂时无法加载 KOOK 人机验证，请稍后重试或改用密码登录";
 const INVALID: &str = "KOOK 人机验证未完成，请重试";
+const YIDUN_DNS: &str = "*.nstool.netease.com";
 const YIDUN: &[&str] = &[
     "cstaticdun.126.net",
     "cstaticdun1.126.net",
@@ -17,7 +18,7 @@ const YIDUN: &[&str] = &[
     "da.dun.163.com",
     "ir-sdk.dun.163.com",
     "ir-sdk.dun.163yun.com",
-    "*.nstool.netease.com",
+    YIDUN_DNS,
     "necaptcha.nosdn.127.net",
 ];
 const TENCENT: &[&str] = &[
@@ -91,7 +92,11 @@ impl Challenge {
         let scripts = hosts
             .iter()
             .filter(|host| !host.starts_with("ir-sdk.") && !host.starts_with("necaptcha."))
-            .map(|host| format!("https://{host}"))
+            .map(|&host| match host {
+                // load.min.js uses a random DNS probe subdomain only for /ip.js.
+                YIDUN_DNS => format!("https://{host}/ip.js"),
+                _ => format!("https://{host}"),
+            })
             .collect::<Vec<_>>()
             .join(" ");
         let eval = if self.provider == "yidun" {
@@ -142,10 +147,12 @@ impl Challenge {
             Some("3") => return Err(UNSUPPORTED),
             _ => return Err(INVALID),
         }
-        let valid = |s: &String| !s.is_empty() && !s.chars().any(char::is_control);
+        let valid =
+            |s: &String| !s.is_empty() && !s.chars().any(|c| c.is_control() || c.is_whitespace());
         let ticket = field("ticket")
             .filter(valid)
-            .filter(|s| !s.starts_with("terror_1001_"))
+            // Neither spelling of Tencent's fallback ticket is proof of verification.
+            .filter(|s| !s.starts_with("terror_1001_") && !s.starts_with("trerror_1001_"))
             .ok_or(INVALID)?;
         let mut proof = json!({"provider":self.provider,"instance":self.instance,"ticket":ticket});
         if self.provider == "tencent" {
@@ -169,6 +176,30 @@ mod tests {
         ] {
             assert!(Challenge::from_settings(&config).is_err());
         }
+    }
+
+    #[test]
+    fn yidun_dns_probe_can_only_load_its_script() {
+        let page = Challenge::from_settings(&json!({
+            "sms_captcha":{"provider":"yidun","params":{"instance":"abc"}}
+        }))
+        .unwrap()
+        .resources();
+        let policy = page["policy"].as_str().unwrap();
+        let scripts = policy
+            .split(';')
+            .map(str::trim)
+            .find(|rule| rule.starts_with("script-src "))
+            .unwrap();
+        assert_eq!(policy.matches("*.").count(), 1);
+        assert!(
+            scripts
+                .split_whitespace()
+                .any(|src| src == "https://*.nstool.netease.com/ip.js")
+        );
+        assert!(!scripts.contains("ir-sdk."));
+        assert!(!scripts.contains("necaptcha."));
+        assert!(!scripts.contains("unsafe-inline"));
     }
 
     #[test]
@@ -216,11 +247,13 @@ mod tests {
             json!({"provider":"yidun","ticket":"fixture+1","instance":"abc"})
         );
         assert!(tencent.result(&url("ret=0&ticket=fixture")).is_err());
-        assert!(
-            tencent
-                .result(&url("ret=0&ticket=terror_1001_test&randStr=test"))
-                .is_err()
-        );
+        for invalid in ["terror_1001_test", "trerror_1001_test", "%20", "%0a"] {
+            assert!(
+                tencent
+                    .result(&url(&format!("ret=0&ticket={invalid}&randStr=test")))
+                    .is_err()
+            );
+        }
         assert_eq!(
             tencent
                 .result(&url("ret=0&ticket=fixture&randStr=test"))

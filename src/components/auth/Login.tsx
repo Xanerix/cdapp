@@ -81,7 +81,8 @@ export default function Login() {
   };
 
   const onGlobalKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && view() === "focus" && !focusBusy()) {
+    if (e.key !== "Escape" || e.defaultPrevented || e.composedPath().some(el => el instanceof HTMLElement && el.tagName === "DIALOG")) return;
+    if (view() === "focus" && !focusBusy()) {
       e.preventDefault();
       backOverview(true);
     }

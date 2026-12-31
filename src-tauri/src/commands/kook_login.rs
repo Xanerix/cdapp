@@ -127,9 +127,7 @@ async fn sign_in_with(
         .me()
         .await
         .map_err(|_| message("无法确认 KOOK 账号，请检查网络后重新登录"))?;
-    let user = crate::kook::phone::profile(&me).map_err(message)?;
-    commit_kook_login(state, generation, token, &user, save)?;
-    Ok(user)
+    commit_kook_login(state, generation, token, &me, save)
 }
 
 #[tauri::command]

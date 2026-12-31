@@ -16,9 +16,12 @@
   document.getElementById("cancel").onclick = () => finish(2);
   const unavailable = () => finish(3);
   const ready = () => {
+    if (finished) return;
     clearTimeout(watchdog);
     status.textContent = "请完成下方验证";
   };
+  const valid = value => typeof value === "string" && value.trim().length > 0;
+  if (!valid(instance) || (provider !== "yidun" && provider !== "tencent")) return unavailable();
   const script = document.createElement("script");
   script.onerror = unavailable;
   watchdog = setTimeout(unavailable, 30000);
@@ -31,23 +34,30 @@
           mode: "popup",
           width: Math.min(320, window.innerWidth - 24) + "px",
           apiVersion: 2,
+          onReady: ready,
+          onError: unavailable,
           onVerify(error, result) {
-            if (!error && result?.validate) finish(0, result.validate);
+            // The widget refreshes after an incorrect attempt.
+            if (finished || error) return;
+            if (!valid(result?.validate)) return finish(1);
+            finish(0, result.validate);
           },
           onClose: () => finish(2),
         }, widget => {
           if (finished) return;
-          ready();
-          widget.verify();
+          try {
+            widget.verify();
+          } catch {
+            unavailable();
+          }
         }, unavailable);
       } else {
         const widget = new window.TencentCaptcha(instance, result => {
           if (result?.ret === 2) return finish(2);
-          if (result?.ret !== 0 || !result.ticket || !result.randstr) return finish(1);
+          if (result?.ret !== 0 || !valid(result.ticket) || !valid(result.randstr)) return finish(1);
           finish(0, result.ticket, result.randstr);
         }, { ready });
         widget.show();
-        ready();
       }
     } catch {
       unavailable();

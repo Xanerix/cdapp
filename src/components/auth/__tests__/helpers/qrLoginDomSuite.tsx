@@ -3,6 +3,7 @@ import { createSignal, type JSX } from "solid-js";
 import { render } from "solid-js/web";
 import {
   auto,
+  calls,
   hold,
   installSessionMocks,
   pending,
@@ -25,7 +26,7 @@ const origSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = ((fn: TimerHandler, ms?: number, ...rest: unknown[]) =>
   origSetTimeout(fn, ms && ms >= 1000 ? 0 : ms, ...rest)) as typeof setTimeout;
 
-const { setSession } = await import("../../../../stores/session");
+const { session, setSession } = await import("../../../../stores/session");
 const { setShare } = await import("../../../../stores/share");
 const { setVoice } = await import("../../../../stores/voice");
 const { setWatch } = await import("../../../../stores/watch");
@@ -152,7 +153,32 @@ export async function runQrLoginDomSuite() {
   expect(pane.querySelector(".error-text")?.getAttribute("role")).toBe("alert");
   expect(pane.querySelector(".qr-retry")).not.toBeNull();
 
+  auto.login_qr_code = () => "stale-confirm";
+  pane.querySelector<HTMLButtonElement>(".qr-retry")!.click();
+  await waitPending("login_qr_poll");
+  release("login_qr_poll", { status: "confirmed" });
+  await waitPending("login_qr_confirm");
+  setActive(false);
+  release("login_qr_confirm", { id: "stale" });
+  await settle();
+  expect(session.me).toBeNull();
+  expect(successCount).toBe(1);
+  expect(confirmingLog[confirmingLog.length - 1]).toBe(false);
+  expect(calls.filter(c => c.cmd === "login_qr_cancel").map(c => c.args.content)).toEqual([
+    "kook-qr-token-2", "stale-confirm",
+  ]);
+
+  auto.login_qr_code = () => "committed-confirm";
+  setActive(true);
+  await waitPending("login_qr_poll");
+  release("login_qr_poll", { status: "confirmed" });
+  await waitPending("login_qr_confirm");
   qrView.cleanup();
+  release("login_qr_confirm", { id: "committed" });
+  await settle();
+  expect(session.me?.id).toBe("committed");
+  expect(successCount).toBe(1);
+  setSession("me", null);
   hold.clear();
   pending.length = 0;
 
