@@ -549,7 +549,7 @@ impl PlatformBackend for KookBackend {
                     }
                 };
                 if let Err(e) = r {
-                    log::warn!("事件广播失败：{e}");
+                    log::warn!("发送 KOOK 网关事件失败：{e}");
                 }
             },
         ));

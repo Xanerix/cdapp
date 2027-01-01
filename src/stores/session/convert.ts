@@ -238,7 +238,7 @@ export function toChannel(c: ChannelDto): Channel {
   if (c.kind === "unknown") {
     logUiAnomaly(
       `unknown-channel:${c.rawKind || c.rawType}`,
-      `遇到未知频道类型 id=${c.id} rawType=${c.rawType} rawKind=${c.rawKind ?? ""}`,
+      `遇到未知频道类型 rawType=${c.rawType} rawKind=${c.rawKind ?? ""}`,
     );
   }
   const unknownName = c.rawKind ? "未知频道" : `未知频道（类型 ${c.rawType}）`;

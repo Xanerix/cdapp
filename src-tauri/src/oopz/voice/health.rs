@@ -68,7 +68,11 @@ pub(super) fn on_agora_connection_state(
         }
         1 | 2 | 4 => {
             health.on_media(0, false, now);
-            log::info!("OOPZ Agora 连接状态变更 state={state} reason={reason}");
+            if state == 4 {
+                log::warn!("OOPZ 语音连接中断，声网正在重连，原因码 {reason}");
+            } else {
+                log::debug!("OOPZ 声网连接状态 {state}，原因码 {reason}");
+            }
             None
         }
         _ => {
@@ -85,8 +89,6 @@ pub(super) fn on_wake(
     wall: SystemTime,
 ) -> Option<Lost> {
     let checked = check_health_gap(health, now, wall, "唤醒检查");
-    let down = health.down_for(now);
-    log::info!("主网关或系统网络已恢复；OOPZ 语音媒体断开 {down:?}");
     let slept = checked.problem == Some(Problem::Slept);
     if !slept && !health.disconnected() {
         return None;

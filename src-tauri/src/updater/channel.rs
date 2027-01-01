@@ -66,7 +66,7 @@ struct StoredChannel {
 
 fn resolve_loaded(bytes: Option<&[u8]>, current_version: &str) -> (UpdateChannel, bool) {
     if let Some(channel) = bytes
-        .and_then(|raw| serde_json::from_slice::<StoredChannel>(raw).ok())
+        .and_then(|raw| storage::parse_config::<StoredChannel>(FILE, raw))
         .and_then(|s| s.channel)
     {
         return (channel, false);
@@ -79,10 +79,7 @@ pub fn load(current_version: &str) -> UpdateChannel {
     let raw = storage::read_config(FILE);
     let (channel, persist) = resolve_loaded(raw.as_deref(), current_version);
     if persist && storage::config_file(FILE).is_some() {
-        log::info!(
-            "首次初始化更新渠道（v{current_version}）：{}",
-            channel.label()
-        );
+        log::debug!("使用默认更新渠道 v{current_version} {}", channel.label());
         if let Err(e) = save(channel) {
             log::warn!("保存更新渠道失败：{e}");
         }

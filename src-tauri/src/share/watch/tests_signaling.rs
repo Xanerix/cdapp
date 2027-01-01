@@ -226,7 +226,15 @@ async fn player_refreshes_and_clears_room_before_native_fallback() {
         tx.send(Control::Player(event)).unwrap();
     }
     player
-        .receive(&req, &mut grant, &state, &volume, &mut rx, &sig)
+        .receive(
+            &req,
+            &mut grant,
+            &state,
+            &volume,
+            &mut rx,
+            &sig,
+            &mut crate::diag::Operation::start("观看测试", "准备"),
+        )
         .await
         .unwrap();
     drop(player);
@@ -275,7 +283,15 @@ async fn player_startup_timeout_bounds_fallback_and_closes_once() {
     let state: StateSink = Arc::new(|_| {});
     let now = tokio::time::Instant::now();
     player
-        .receive(&req, &mut grant, &state, &Arc::default(), &mut rx, &sig)
+        .receive(
+            &req,
+            &mut grant,
+            &state,
+            &Arc::default(),
+            &mut rx,
+            &sig,
+            &mut crate::diag::Operation::start("观看测试", "准备"),
+        )
         .await
         .unwrap();
     drop(player);
@@ -301,7 +317,15 @@ async fn a_paused_share_can_republish_after_the_startup_deadline() {
     let state: StateSink = Arc::new(move |s| send.send(s).unwrap());
     let play = async {
         player
-            .receive(&req, &mut grant, &state, &Arc::default(), &mut rx, &sig)
+            .receive(
+                &req,
+                &mut grant,
+                &state,
+                &Arc::default(),
+                &mut rx,
+                &sig,
+                &mut crate::diag::Operation::start("观看测试", "准备"),
+            )
             .await
             .unwrap();
     };
@@ -349,7 +373,15 @@ async fn user_closing_the_player_does_not_rejoin_with_the_native_sdk() {
     tx.send(Control::Player(PlayerEvent::Playing)).unwrap();
     tx.send(Control::Player(PlayerEvent::Closed)).unwrap();
     let result = player
-        .receive(&req, &mut grant, &state, &Arc::default(), &mut rx, &sig)
+        .receive(
+            &req,
+            &mut grant,
+            &state,
+            &Arc::default(),
+            &mut rx,
+            &sig,
+            &mut crate::diag::Operation::start("观看测试", "准备"),
+        )
         .await;
     drop(player);
     assert!(matches!(result, Err(AppError::Cancelled)));

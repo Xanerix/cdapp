@@ -25,9 +25,8 @@ pub(super) fn producer_queue(
                 .request(method, json!({ "producerId": producer_id }))
                 .await
                 .map(|_| ());
-            match &r {
-                Ok(()) => log::info!("KOOK {method} 成功"),
-                Err(e) => log::warn!("{method} 失败：{e}"),
+            if let Err(e) = &r {
+                log::warn!("KOOK {method} 失败：{e}");
             }
             let _ = done.send((paused, r.as_ref().copied().map_err(ToString::to_string)));
             if let Some(reply) = reply {
@@ -69,13 +68,10 @@ impl MicRun<'_> {
         }
         self.failed_at = None;
         let retry = !self.mic.muted() && !self.mic.running();
-        let actions = retry.then(|| self.mic.set_muted(false));
-        log::info!(
-            "KOOK 麦克风失败重试检查 retry={retry} muted={} running={} actions={actions:?}",
-            self.mic.muted(),
-            self.mic.running()
-        );
-        actions
+        retry.then(|| {
+            log::info!("KOOK 重试麦克风采集");
+            self.mic.set_muted(false)
+        })
     }
 
     pub(super) async fn apply(
@@ -93,14 +89,6 @@ impl MicRun<'_> {
                     self.epoch += 1;
                     self.device = None;
                     let p = prefs_get(self.prefs);
-                    log::info!(
-                        "KOOK 启动麦克风采集 epoch={} source={:?} denoise={}({:?}) gain={}",
-                        self.epoch,
-                        p.source,
-                        p.denoise.on(),
-                        p.denoise.mode(),
-                        p.gain.percent()
-                    );
                     *capture = Some(Capture::start(
                         p.source,
                         p.gain,
@@ -113,14 +101,12 @@ impl MicRun<'_> {
                 }
                 MicAction::Stop => {
                     if let Some(c) = capture.take() {
-                        let dropped = c.stop().await;
-                        log::info!("KOOK 停止麦克风采集 epoch={} dropped={dropped}", self.epoch);
+                        c.stop().await;
                     }
                     self.device = None;
                 }
                 MicAction::Pause | MicAction::Resume => {
                     let pause = a == MicAction::Pause;
-                    log::info!("KOOK 入队推流控制 pause={pause}");
                     let _ = self.producer.send((pause, reply.take()));
                 }
                 MicAction::Report(status, message) => {
@@ -130,10 +116,6 @@ impl MicRun<'_> {
                     } else {
                         (self.device.clone(), message)
                     };
-                    log::info!(
-                        "KOOK 麦克风状态事件 status={status:?} muted={} device={device:?} message={message:?}",
-                        self.mic.muted()
-                    );
                     (self.sink)(VoiceEvent::Mic {
                         status,
                         muted: self.mic.muted(),
@@ -160,13 +142,7 @@ impl MicRun<'_> {
         match ev {
             CaptureEvent::Started { epoch, device } if epoch == self.epoch => {
                 self.failed_at = None;
-                let actions = self.mic.on_started(Some(device.clone()));
-                log::info!(
-                    "KOOK 麦克风采集已启动 epoch={epoch} device={device} muted={} running={} actions={actions:?}",
-                    self.mic.muted(),
-                    self.mic.running()
-                );
-                actions
+                self.mic.on_started(Some(device))
             }
             CaptureEvent::Failed {
                 epoch,
@@ -175,14 +151,10 @@ impl MicRun<'_> {
             } if epoch == self.epoch => {
                 self.failed_at = matches!(status, MicStatus::NoDevice | MicStatus::DeviceLost)
                     .then(Instant::now);
-                let actions = self.mic.on_failed(status, message.clone());
-                log::warn!(
-                    "KOOK 麦克风采集失败 epoch={epoch} status={status:?} message={message} retry_armed={} muted={} running={} actions={actions:?}",
-                    self.failed_at.is_some(),
-                    self.mic.muted(),
-                    self.mic.running()
-                );
-                actions
+                if self.failed_at.is_some() {
+                    log::info!("KOOK 麦克风设备不可用，准备重试采集");
+                }
+                self.mic.on_failed(status, message)
             }
             CaptureEvent::Level { epoch, level } if epoch == self.epoch && self.mic.running() => {
                 (self.sink)(VoiceEvent::MicLevel { level });

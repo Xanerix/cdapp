@@ -144,6 +144,7 @@ fn open(
     frames: &Frames,
     signal: &std::sync::mpsc::Sender<Signal>,
 ) -> Result<cpal::Stream, (MicStatus, String)> {
+    let started = std::time::Instant::now();
     let fail = |e: cpal::Error| (status_of(e.kind()), format!("无法打开麦克风：{e}"));
     let cfg = device.default_input_config().map_err(fail)?;
     let cfg = device
@@ -199,14 +200,14 @@ fn open(
         f => return Err((MicStatus::Error, format!("不支持的样本格式 {f:?}"))),
     }
     .map_err(fail)?;
+    stream.play().map_err(fail)?;
     log::info!(
-        "打开麦克风设备 device={} sample_rate={} channels={} sample_format={:?}",
-        device_name(device),
+        "麦克风采集已启动，{}Hz {} 声道 {:?}，打开耗时 {}ms",
         config.sample_rate,
         config.channels,
-        cfg.sample_format()
+        cfg.sample_format(),
+        started.elapsed().as_millis()
     );
-    stream.play().map_err(fail)?;
     Ok(stream)
 }
 
@@ -236,10 +237,8 @@ pub(super) fn run_device(
         let (sig_tx, sig_rx) = std::sync::mpsc::channel();
         let device = match find_device(target.as_deref()) {
             Ok((d, fell_back)) => {
-                let resolved = device_name(&d);
-                log::info!("麦克风设备选定 epoch={epoch} device={resolved} fell_back={fell_back}");
                 if fell_back {
-                    log::warn!("所选麦克风不可用，改用系统默认设备 {resolved}");
+                    log::warn!("所选麦克风不可用，改用系统默认设备");
                     target = None;
                 }
                 d
@@ -251,7 +250,6 @@ pub(super) fn run_device(
             Err((status, message)) => return failed(status, message),
         };
         let started_device = device_name(&device);
-        log::info!("麦克风采集已启动 epoch={epoch} device={started_device}");
         let _ = events.send(CaptureEvent::Started {
             epoch,
             device: started_device,
@@ -293,7 +291,7 @@ pub(super) fn run_device(
         let Some(lost) = lost else {
             continue;
         };
-        log::warn!("麦克风 {} 断开：{lost}", device_name(&device));
+        log::warn!("麦克风断开：{lost}");
         if target.is_none() {
             if chosen_back(chosen.as_deref()) {
                 target.clone_from(&chosen);

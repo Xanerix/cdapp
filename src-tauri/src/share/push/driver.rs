@@ -8,6 +8,7 @@ use super::super::loopback::Loopback;
 use super::super::signaling::{LiveEncoding, LiveGrant, ShareSignaling, Simulcast, Tier};
 use super::Request;
 use super::recovery::{clear_live_vendor, set_live_vendor};
+use crate::diag::Operation;
 use crate::error::{AppError, AppResult};
 
 pub(super) const STOP_REMOTE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -115,14 +116,22 @@ impl Push {
             }
         }
         let low = i64::from(encoded.min(sent)) * 5 < i64::from(fps) * 4;
-        let last = if loss > 0 || low {
+        let impaired = loss > 0 || low;
+        let recovered = !impaired && self.last_report > self.last_baseline;
+        let last = if impaired {
             &mut self.last_report
         } else {
             &mut self.last_baseline
         };
-        if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+        if recovered || last.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+            let level = if impaired || recovered || last.is_none() {
+                log::Level::Info
+            } else {
+                log::Level::Debug
+            };
             *last = Some(Instant::now());
-            log::info!(
+            log::log!(
+                level,
                 "屏幕共享推流统计：目标 {fps} 帧，编码 {encoded} 帧，发送 {sent} 帧，上行视频丢包 {loss}%"
             );
         }
@@ -190,6 +199,7 @@ pub(super) async fn update(
     push.encode(fit::fit(tier.resolution, source), tier.frame_rate, encoding)
         .await?;
     req.tier = tier;
+    push.last_baseline = None;
     log::info!(
         "屏幕共享改档：{}p {} 帧，源 {}x{}，编码 {}x{} {} kbps",
         tier.resolution,
@@ -214,12 +224,14 @@ pub(super) async fn begin(
     signaling: &dyn ShareSignaling,
     req: &Request,
     push: &mut Push,
+    op: &mut Operation,
 ) -> AppResult<(mpsc::UnboundedReceiver<Event>, Vec<Event>)> {
     let got = signaling
         .start_live(&req.channel_id, &req.user_id, req.tier, req.vendor)
         .await?;
     push.started = true;
-    if got.vendor == Vendor::Agora {
+    if got.vendor == Vendor::Agora && !super::super::agora_sdk::ready() {
+        op.step("加载声网推流组件");
         super::super::agora_sdk::sync().await;
         if !super::super::agora_sdk::ready() {
             return Err(AppError::Other("Agora 分享组件不可用".into()));
@@ -227,21 +239,13 @@ pub(super) async fn begin(
     }
     let agora_china = got.vendor == Vendor::Agora
         && signaling.agora_region() == crate::share::region::Region::China;
-    let mut stage = "原生初始化";
-    let started = Instant::now();
-    let result = super::super::start::startup(
-        publish(req, push, got, agora_china, &mut stage),
+    op.step("等待原生任务队列");
+    super::super::start::startup(
+        publish(req, push, got, agora_china, op),
         std::future::pending(),
         "屏幕共享启动超时",
     )
-    .await;
-    if result.is_err() {
-        log::warn!(
-            "屏幕共享启动未完成：{stage}，耗时 {} ms",
-            started.elapsed().as_millis()
-        );
-    }
-    result
+    .await
 }
 
 async fn publish(
@@ -249,7 +253,7 @@ async fn publish(
     push: &mut Push,
     got: LiveGrant,
     agora_china: bool,
-    stage: &mut &'static str,
+    op: &mut Operation,
 ) -> AppResult<(mpsc::UnboundedReceiver<Event>, Vec<Event>)> {
     let vendor = got.vendor;
     let cred = got.credentials;
@@ -259,12 +263,23 @@ async fn publish(
     push.last_baseline = None;
     push.last_report = None;
     push.rtc_uid.clone_from(&rtc_uid);
-    log::info!("推流厂商：{vendor:?}");
+    let access = match (vendor, agora_china) {
+        (Vendor::Agora, true) => "声网大陆",
+        (Vendor::Agora, false) => "声网自动",
+        (Vendor::Volc, _) => "火山",
+    };
+    log::info!(
+        "{op} {access} {:?} {}p {}fps 共享声音={}",
+        req.source_kind,
+        req.tier.resolution,
+        req.tier.frame_rate,
+        req.audio
+    );
     push.size = fit::tier_box(req.tier.resolution);
     let (tx, mut events) = mpsc::unbounded_channel();
     let (r, kbps, (width, height)) = (req.clone(), fit::kbps(got.encoding.max_bitrate), push.size);
-    let live = super::super::start::native(move || {
-        Live::start(
+    let live = super::super::start::native_start(op, move |progress| {
+        Live::start_with_progress(
             vendor,
             &LiveParams {
                 app_id: &cred.app_id,
@@ -282,18 +297,19 @@ async fn publish(
                 window_owner: r.source_pid,
             },
             tx,
+            Some(progress),
         )
         .map_err(|e| AppError::Other(e.to_string()))
     })
     .await?;
     push.live = Some(live);
 
-    let (frame, paused, early) = wait_ready(req, vendor, &mut events, stage, || {
+    let (frame, paused, early) = wait_ready(req, vendor, &mut events, op, || {
         super::super::start::native(|| Ok(Live::agora_connected()))
     })
     .await?;
     push.source = frame;
-    *stage = "配置编码";
+    op.step("配置编码");
     let source = push.read_source(req);
     push.encode(
         fit::fit(req.tier.resolution, source),
@@ -301,7 +317,7 @@ async fn publish(
         got.encoding,
     )
     .await?;
-    *stage = "发布画面";
+    op.step("发布画面");
     push.call(Live::publish).await?;
     if paused {
         push.call(|l| l.pause(true)).await?;
@@ -315,7 +331,7 @@ pub(super) async fn wait_ready<F: Future<Output = AppResult<bool>>>(
     req: &Request,
     vendor: Vendor,
     events: &mut mpsc::UnboundedReceiver<Event>,
-    stage: &mut &'static str,
+    op: &mut Operation,
     mut connected: impl FnMut() -> F,
 ) -> AppResult<((u32, u32), bool, Vec<Event>)> {
     let mut joined = false;
@@ -326,18 +342,20 @@ pub(super) async fn wait_ready<F: Future<Output = AppResult<bool>>>(
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     check.reset();
     while !joined || frame.is_none() {
-        *stage = match (joined, frame.is_some()) {
-            (true, _) => "等待采集首帧",
-            (_, true) => "等待进入分享房间",
-            _ => "等待入房和采集首帧",
-        };
+        if events.is_empty() || (!joined && frame.is_none()) {
+            op.step(match (joined, frame.is_some()) {
+                (true, _) => "等待采集首帧",
+                (_, true) => "等待进入分享房间",
+                _ => "核对入房和采集首帧",
+            });
+        }
         let next = tokio::select! {
             biased;
             event = events.recv() => event,
             _ = check.tick(), if vendor == Vendor::Agora && !joined && frame.is_some() => {
                 joined = connected().await?;
                 if joined {
-                    log::info!("声网入房回调延迟，已核实当前推流频道连接成功");
+                    log::info!("{op} 声网入房回调延迟，已核实当前推流频道连接成功");
                 }
                 continue;
             }
@@ -362,7 +380,7 @@ pub(super) async fn wait_ready<F: Future<Output = AppResult<bool>>>(
             }
             Some(Event::SourceGone) => return Err(req.source_gone()),
             Some(Event::Paused(value)) => paused = value,
-            Some(Event::Error(code)) => log::warn!("屏幕共享启动期间 SDK 报错：{code}"),
+            Some(Event::Error(code)) => log::warn!("{op} SDK 报错：{code}"),
             Some(ev) => {
                 if let Some(kept) = keep_early_event(ev) {
                     early.push(kept);

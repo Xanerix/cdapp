@@ -1,7 +1,8 @@
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "../../lib/api/events";
 import { api, errorKind, errorText, MsgType, UPLOAD_LIMIT, type Platform, type UploadProgress } from "../../lib/api";
 import type { Message, Outgoing, OutgoingFile } from "../types";
 import { Kind } from "../../lib/content";
+import { logInfo, logOnce, logUiAnomaly } from "../../lib/diag";
 import { wrapKookBareUrls } from "../../lib/inviteLink";
 import { hydrateChannelInviteEmbeds, hydrateMessageInviteEmbeds } from "../inviteCache";
 import { ui, setUi, targetKey, type Reply, type Staged, type Target } from "../ui";
@@ -59,7 +60,9 @@ export function onUploadProgress(p: UploadProgress) {
 export function watchProgress(): Promise<void> {
   progressInit ??= listen<UploadProgress>("upload://progress", ({ payload }) => onUploadProgress(payload))
     .then(() => {})
-    .catch(() => { progressInit = null; });
+    .catch(() => {
+      progressInit = null;
+    });
   return progressInit;
 }
 
@@ -68,23 +71,33 @@ export async function uploadFile(o: Outgoing, gen: number, platform: Platform): 
   if (f.url) return f.url;
   const body = fileBodies.get(o.localId);
   if (!body) {
+    logUiAnomaly("upload-missing", "上传前找不到本地文件内容");
     patchOutgoing(o.channelId, o.localId, { status: "failed", error: "文件内容已丢失，请重新选择" });
     return null;
   }
   const uploadId = `${o.localId}-${++seq}`;
   patchOutgoing(o.channelId, o.localId, { status: "uploading", error: undefined, file: { ...f, uploadId, sent: 0 } });
   const current = () => gen === platformGen(platform) && findOutgoing(o.channelId, o.localId)?.file?.uploadId === uploadId;
+  let stage = "监听进度";
+  const started = performance.now();
   try {
     await watchProgress();
+    stage = "读取文件";
     const bytes = new Uint8Array(await body.arrayBuffer());
     if (!current()) return null;
+    stage = "上传附件";
     const { url } = await api.upload(uploadId, f.name, bytes, scopedPlatform(platform));
     if (!current()) return null;
     const cur = findOutgoing(o.channelId, o.localId)!;
     patchOutgoing(o.channelId, o.localId, { file: { ...cur.file!, url, uploadId: undefined, sent: f.size } });
     return url;
   } catch (e) {
-    if (current()) patchOutgoing(o.channelId, o.localId, { status: "failed", error: errorText(e), file: { ...findOutgoing(o.channelId, o.localId)!.file!, uploadId: undefined } });
+    if (current()) {
+      const cur = findOutgoing(o.channelId, o.localId)!.file!;
+      const reason = stage === "读取文件" && e instanceof DOMException ? e.name : errorKind(e);
+      logOnce(`upload:${platform}:${stage}:${reason}`, `${platform} ${stage}失败，进度 ${cur.sent}/${cur.size} 字节，耗时 ${Math.round(performance.now() - started)}ms，类型=${reason}`);
+      patchOutgoing(o.channelId, o.localId, { status: "failed", error: errorText(e), file: { ...cur, uploadId: undefined } });
+    }
     return null;
   }
 }
@@ -94,6 +107,8 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
   const gen = platformGen(platform);
   const me = platformMeUser(platform);
   if (!me) return;
+  const retrying = o.status === "failed";
+  const started = performance.now();
   let content = o.text;
   let kind: number = platform === "oopz" ? MsgType.TEXT : MsgType.KMARKDOWN;
   if (o.file) {
@@ -111,6 +126,8 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
     kind = o.file!.image ? MsgType.IMAGE : MsgType.FILE;
   }
   patchOutgoing(o.channelId, o.localId, { status: "sending", error: undefined });
+  const destination = isDmKey(o.channelId) ? "私信" : "频道消息";
+  let stage = o.file ? "上传后发送" : "提交消息";
   try {
     let id: string, createAt: number;
     let rawTimestamp: string | undefined;
@@ -122,6 +139,7 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
     if (isDmKey(o.channelId)) {
       const peer = dmOf(o.channelId.slice(3))?.target;
       if (!peer?.id || peer.system) {
+        logUiAnomaly(`outbox:${platform}:peer`, "发送前未找到可用私信会话");
         patchOutgoing(o.channelId, o.localId, { status: "failed", error: "私信会话不可用" });
         return;
       }
@@ -137,6 +155,7 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
       createAt = Number(r.msg_timestamp ?? Date.now());
       rawTimestamp = r.raw_timestamp ? String(r.raw_timestamp) : undefined;
     }
+    stage = "处理发送回执";
     const sent: Message = {
       id, author: me.id, createAt, ...stamp(createAt),
       type: kind === MsgType.FILE ? Kind.CARD : kind, content: kind === MsgType.FILE ? fileCard(o.file!) : wireContent, quote: o.reply
@@ -165,9 +184,12 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
     else if (platform === "kook") setPreview(o.channelId, `${sent.name}：${plainContent(sent.type, sent.content, sent.attachment, sent.item, { sticker: sent.sticker, oopz: false, embeds: sent.embeds })}`);
     patchOutgoing(o.channelId, o.localId, null);
     fileBodies.delete(o.localId);
+    if (retrying) logInfo(`${platform} ${destination}重试成功，耗时 ${Math.round(performance.now() - started)}ms`);
   } catch (e) {
     if (gen !== platformGen(platform)) return;
     const kind = errorKind(e);
+    const result = kind === "uncertain" ? "结果待核对" : "失败";
+    logOnce(`outbox:${platform}:${destination}:${kind}:${stage}`, `${platform} ${destination}${retrying ? "重试" : ""}${stage}${result}，耗时 ${Math.round(performance.now() - started)}ms，类型=${kind}`);
     patchOutgoing(o.channelId, o.localId, { status: kind === "uncertain" ? "uncertain" : "failed", error: errorText(e) });
   }
 }

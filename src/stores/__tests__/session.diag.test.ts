@@ -13,15 +13,19 @@ installSessionMocks();
 
 const { setSession, logout } = await import("../session");
 const vs = await import("../voice");
+const { resetDiagDedup } = await import("../../lib/diag");
 
 beforeAll(() => installSessionMocks());
-beforeEach(() => resetKookSession(logout, setSession));
+beforeEach(() => {
+  resetDiagDedup();
+  return resetKookSession(logout, setSession);
+});
 
 const ev = (generation: number, event: import("../voice").VoiceEvent, channelId = "V1") =>
   vs.onVoiceEvent({ generation, channelId, event });
 const clientLogs = () => calls.filter((c) => c.cmd === "client_log").map((c) => c.args as { level: string; message: string });
 
-test("voice 诊断日志记录加入、切换、事件、micFailed 告警与前后台时长，且不记录 mic_level 或密码", async () => {
+test("语音只记录设备故障、异常状态与切换失败，正常事件与窗口切换保持安静", async () => {
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const realNow = Date.now;
@@ -54,16 +58,13 @@ test("voice 诊断日志记录加入、切换、事件、micFailed 告警与前�
     calls.length = 0;
     auto.audio_prefs = () => ({ input: null, output: null, gain: 100, master: 100, effectVolume: 50, effectsOff: [], muted: false, deafened: false, pushToTalk: true });
     await vs.loadAudioPrefs();
-    expect(clientLogs().some((l) => l.level === "info" && l.message.includes("loadAudioPrefs") && l.message.includes("pushToTalk=true"))).toBe(true);
+    expect(clientLogs()).toEqual([]);
     await vs.setInputMode("voice");
 
     calls.length = 0;
     auto.voice_join = () => 77;
     await vs.joinVoice("V1", "secret-pass");
-    const joinLogs = clientLogs();
-    expect(joinLogs.some((l) => l.level === "info" && l.message.includes("join_start") && l.message.includes("channel=V1"))).toBe(true);
-    expect(joinLogs.some((l) => l.level === "info" && l.message.includes("join_ok") && l.message.includes("gen=77"))).toBe(true);
-    expect(joinLogs.every((l) => !l.message.includes("secret-pass"))).toBe(true);
+    expect(clientLogs()).toEqual([]);
 
     calls.length = 0;
     ev(77, { type: "joined", me: peer("me", { micOff: false, permissionSay: true }), peers: [] });
@@ -74,36 +75,30 @@ test("voice 诊断日志记录加入、切换、事件、micFailed 告警与前�
     ev(77, { type: "mic_level", level: 82 });
     ev(77, { type: "peer_changed", patch: { id: "me", serverMute: true } });
 
-    const activeLogs = clientLogs();
-    expect(activeLogs.some((l) => l.message.includes("voice joined") && l.message.includes("permissionSay=true"))).toBe(true);
-    expect(activeLogs.some((l) => l.message.includes("voice state") && l.message.includes("phase=connected"))).toBe(true);
-    expect(activeLogs.some((l) => l.message.includes("voice output") && l.message.includes("false/false -> false/true"))).toBe(true);
-    expect(activeLogs.some((l) => l.level === "info" && l.message.includes("voice mic") && l.message.includes("active/false"))).toBe(true);
-    expect(activeLogs.some((l) => l.message.includes("self_peer_changed") && l.message.includes("serverMute"))).toBe(true);
-    expect(activeLogs.some((l) => l.message.includes("mic_level"))).toBe(false);
+    expect(clientLogs()).toEqual([]);
 
     calls.length = 0;
     ev(77, { type: "mic", status: "denied", muted: false, message: "权限被拒绝" });
     expect(vs.micFailed()).toBe(true);
     expect(vs.micText()).toBe("麦克风权限被拒绝");
-    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("denied/false"))).toBe(true);
+    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("权限被拒绝"))).toBe(true);
 
     calls.length = 0;
     ev(77, { type: "mic", status: "muted", muted: true, message: "状态不一致" });
     expect(vs.micFailed()).toBe(false);
-    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("denied/false -> muted/true"))).toBe(true);
+    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("denied → muted"))).toBe(true);
 
     calls.length = 0;
     auto.voice_set_mic = () => Promise.reject({ kind: "rejected", message: "切麦失败" });
     await vs.setMuted(false);
-    expect(clientLogs().some((l) => l.level === "info" && l.message.includes("setMuted muted=false"))).toBe(true);
-    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("setMuted_err") && l.message.includes("切麦失败"))).toBe(true);
+    expect(clientLogs().some((l) => l.level === "info")).toBe(false);
+    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("开启麦克风失败") && l.message.includes("切麦失败"))).toBe(true);
 
     calls.length = 0;
     auto.voice_set_deafen = () => Promise.reject({ kind: "rejected", message: "闭耳失败" });
     await vs.setDeafened(true);
-    expect(clientLogs().some((l) => l.level === "info" && l.message.includes("setDeafened deafened=true"))).toBe(true);
-    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("setDeafened_err") && l.message.includes("闭耳失败"))).toBe(true);
+    expect(clientLogs().some((l) => l.level === "info")).toBe(false);
+    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("关闭耳机失败") && l.message.includes("闭耳失败"))).toBe(true);
 
     calls.length = 0;
     fakeDoc.hidden = true;
@@ -114,30 +109,9 @@ test("voice 诊断日志记录加入、切换、事件、micFailed 告警与前�
     fakeDoc.visibilityState = "visible";
     for (const cb of docListeners.get("visibilitychange") ?? []) cb();
     for (const cb of winListeners.get("focus") ?? []) cb();
-    const bgLogs = clientLogs();
-    expect(bgLogs.some((l) => l.level === "info" && l.message.includes("voice visible") && l.message.includes("hiddenMs=35000") && l.message.includes("phase=connected"))).toBe(true);
-    expect(bgLogs.some((l) => l.level === "info" && l.message.includes("voice focus") && l.message.includes("phase=connected"))).toBe(true);
-
-    await vs.leaveVoice();
-    calls.length = 0;
-    fakeDoc.hidden = true;
-    fakeDoc.visibilityState = "hidden";
-    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
-    now += 5_000;
-    fakeDoc.hidden = false;
-    fakeDoc.visibilityState = "visible";
-    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
-    for (const cb of winListeners.get("focus") ?? []) cb();
     expect(clientLogs()).toEqual([]);
-
-    fakeDoc.hidden = true;
-    fakeDoc.visibilityState = "hidden";
-    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
-    now += 31_000;
-    fakeDoc.hidden = false;
-    fakeDoc.visibilityState = "visible";
-    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
-    expect(clientLogs().some((l) => l.level === "info" && l.message.includes("hiddenMs=31000"))).toBe(true);
+    await vs.leaveVoice();
+    expect(clientLogs()).toEqual([]);
   } finally {
     Date.now = realNow;
     if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
@@ -150,7 +124,7 @@ test("voice 诊断日志记录加入、切换、事件、micFailed 告警与前�
   }
 });
 
-test("setMuted 在途时到达的瞬态 mic 事件记为 info 而非误报 warn", async () => {
+test("切换麦克风期间不写瞬态日志，切换后状态异常才告警", async () => {
   auto.voice_join = () => 88;
   await vs.joinVoice("V1");
   ev(88, { type: "state", phase: "connected" });
@@ -163,9 +137,7 @@ test("setMuted 在途时到达的瞬态 mic 事件记为 info 而非误报 warn"
 
   calls.length = 0;
   ev(88, { type: "mic", status: "active", muted: false, device: "麦克风" });
-  const transientLogs = clientLogs();
-  expect(transientLogs.some((l) => l.level === "info" && l.message.includes("voice mic") && l.message.includes("active/false"))).toBe(true);
-  expect(transientLogs.some((l) => l.level === "warn")).toBe(false);
+  expect(clientLogs()).toEqual([]);
 
   release("voice_set_mic", null);
   await p;
@@ -173,7 +145,7 @@ test("setMuted 在途时到达的瞬态 mic 事件记为 info 而非误报 warn"
 
   calls.length = 0;
   ev(88, { type: "mic", status: "muted", muted: true, device: "麦克风" });
-  expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("voice mic") && l.message.includes("active/false -> muted/true"))).toBe(true);
+  expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("状态不一致") && l.message.includes("静音 false → true"))).toBe(true);
 
   await vs.leaveVoice();
 });

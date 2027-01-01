@@ -205,7 +205,7 @@ impl Signal {
         h.insert("user-agent", HeaderValue::from_static(USER_AGENT));
         h.insert("origin", HeaderValue::from_static(BASE));
         let started = std::time::Instant::now();
-        let (ws, _) = tokio::time::timeout(limit, tokio_tungstenite::connect_async(req))
+        let ws = tokio::time::timeout(limit, crate::websocket::connect(req))
             .await
             .map_err(|_| {
                 log::warn!(

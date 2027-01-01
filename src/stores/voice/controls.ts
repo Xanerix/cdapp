@@ -2,7 +2,7 @@ import { createEffect, createRoot } from "solid-js";
 import { api, errorText } from "../../lib/api";
 import { Effect, playEffect } from "../effects";
 import { onHotkey, registerHotkeyTarget } from "../hotkey";
-import { diag } from "./diag";
+import { logUiAnomaly } from "../../lib/diag";
 import { pttUp } from "./ptt";
 import { PTT_ACTION, mic, micFailed, output, setMic, setOutput, voice, voiceActive, vt } from "./state";
 
@@ -11,7 +11,6 @@ export async function setMuted(muted: boolean) {
   if (muted) pttUp();
   const generation = voice.generation;
   const active = voiceActive();
-  diag("info", `voice setMuted muted=${muted} active=${active} gen=${generation} joining=${vt.joining} prevMuted=${mic.muted} status=${mic.status}`);
   if (!active || !generation || vt.joining) {
     if (vt.joining) vt.wanted = muted;
     if (muted !== mic.muted) playEffect(muted ? Effect.MIC_MUTE : Effect.MIC_UNMUTE);
@@ -24,7 +23,7 @@ export async function setMuted(muted: boolean) {
     await api.voiceSetMic(generation, muted);
     if (voice.generation === generation) playEffect(muted ? Effect.MIC_MUTE : Effect.MIC_UNMUTE);
   } catch (e) {
-    diag("warn", `voice setMuted_err muted=${muted} gen=${generation} curGen=${voice.generation} error=${errorText(e)}`);
+    logUiAnomaly("voice-mic-switch", `${muted ? "关闭" : "开启"}麦克风失败：${errorText(e)}`);
     if (voice.generation !== generation) return;
     setMic({ message: errorText(e) });
   } finally {
@@ -41,7 +40,6 @@ export async function setDeafened(deafened: boolean) {
   if (deafened) pttUp();
   const generation = voice.generation;
   const active = voiceActive();
-  diag("info", `voice setDeafened deafened=${deafened} active=${active} gen=${generation} joining=${vt.joining} prevDeaf=${output.deafened} micMuted=${mic.muted}`);
   if (!active || !generation || vt.joining) {
     if (vt.joining) vt.wantedDeaf = deafened;
     if (deafened === output.deafened) return;
@@ -62,7 +60,7 @@ export async function setDeafened(deafened: boolean) {
     await api.voiceSetDeafen(generation, deafened);
     if (voice.generation === generation) playEffect(deafened ? Effect.DEAFEN : Effect.UNDEAFEN);
   } catch (e) {
-    diag("warn", `voice setDeafened_err deafened=${deafened} gen=${generation} curGen=${voice.generation} error=${errorText(e)}`);
+    logUiAnomaly("voice-output-switch", `${deafened ? "关闭" : "开启"}耳机失败：${errorText(e)}`);
     if (voice.generation !== generation) return;
     setOutput({ message: errorText(e) });
   } finally {

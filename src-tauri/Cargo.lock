@@ -715,6 +715,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rtc",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

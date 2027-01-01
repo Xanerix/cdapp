@@ -194,7 +194,7 @@ const fn backdrop_available(_app: &AppHandle) -> bool {
 }
 
 fn parse(bytes: &[u8]) -> Mode {
-    serde_json::from_slice::<Preferences>(bytes)
+    storage::parse_config::<Preferences>(FILE, bytes)
         .unwrap_or_default()
         .mode
 }

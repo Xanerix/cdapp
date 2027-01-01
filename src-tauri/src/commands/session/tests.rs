@@ -222,17 +222,12 @@ async fn oopz_restore_persists_refreshed_cred_on_transient_failure_and_clears_un
             *disk.lock().unwrap() = None;
             Ok(())
         },
-        |_| {
-            let refreshed = refreshed.clone();
-            async move {
-                RestoreOutcome {
-                    refreshed: Some(refreshed),
-                    result: Err(AppError::Api {
-                        code: 502,
-                        message: "transient".into(),
-                    }),
-                }
-            }
+        async |_, _| RestoreOutcome {
+            refreshed: Some(refreshed.clone()),
+            result: Err(AppError::Api {
+                code: 502,
+                message: "transient".into(),
+            }),
         },
     )
     .await
@@ -253,11 +248,9 @@ async fn oopz_restore_persists_refreshed_cred_on_transient_failure_and_clears_un
             *disk_unauth.lock().unwrap() = None;
             Ok(())
         },
-        |_| async {
-            RestoreOutcome {
-                refreshed: None,
-                result: Err(AppError::Unauthorized("账号已被禁用".into())),
-            }
+        async |_, _| RestoreOutcome {
+            refreshed: None,
+            result: Err(AppError::Unauthorized("账号已被禁用".into())),
         },
     )
     .await
@@ -296,26 +289,24 @@ async fn oopz_restore_ignores_superseded_result() {
             Ok(())
         },
         || Ok(()),
-        |_| {
+        async |_, _| {
             let mut s = state_sup.lock().unwrap();
             s.oopz_gen = s.oopz_gen.wrapping_add(1);
             s.oopz = Some(OopzSession {
                 cred: newer.clone(),
             });
             *disk_sup.lock().unwrap() = Some(newer.clone());
-            async {
-                RestoreOutcome {
-                    refreshed: Some(refreshed),
-                    result: Ok((
-                        OopzCredential::default(),
-                        OopzProfile {
-                            uid: "stale".into(),
-                            pid: String::new(),
-                            name: "stale".into(),
-                            avatar: String::new(),
-                        },
-                    )),
-                }
+            RestoreOutcome {
+                refreshed: Some(refreshed),
+                result: Ok((
+                    OopzCredential::default(),
+                    OopzProfile {
+                        uid: "stale".into(),
+                        pid: String::new(),
+                        name: "stale".into(),
+                        avatar: String::new(),
+                    },
+                )),
             }
         },
     )
@@ -378,34 +369,29 @@ async fn oopz_restore_serialized_serializes_concurrent_restores() {
                 Ok(())
             },
             || Ok(()),
-            |cred| {
+            async |cred, _| {
                 let rotated = rotated.clone();
-                let active = &active;
-                let max_active = &max_active;
-                let seen_sigs = &seen_sigs;
-                async move {
-                    let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    max_active.fetch_max(cur, Ordering::SeqCst);
-                    seen_sigs.lock().unwrap().push(cred.signature.clone());
-                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-                    active.fetch_sub(1, Ordering::SeqCst);
-                    let next = if cred.signature == "sig-0" {
-                        rotated
-                    } else {
-                        cred
-                    };
-                    RestoreOutcome {
-                        refreshed: Some(next.clone()),
-                        result: Ok((
-                            next,
-                            OopzProfile {
-                                uid: "u1".into(),
-                                pid: "9".into(),
-                                name: "oopzer".into(),
-                                avatar: String::new(),
-                            },
-                        )),
-                    }
+                let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_active.fetch_max(cur, Ordering::SeqCst);
+                seen_sigs.lock().unwrap().push(cred.signature.clone());
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                let next = if cred.signature == "sig-0" {
+                    rotated
+                } else {
+                    cred
+                };
+                RestoreOutcome {
+                    refreshed: Some(next.clone()),
+                    result: Ok((
+                        next,
+                        OopzProfile {
+                            uid: "u1".into(),
+                            pid: "9".into(),
+                            name: "oopzer".into(),
+                            avatar: String::new(),
+                        },
+                    )),
                 }
             },
         )

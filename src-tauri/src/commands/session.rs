@@ -27,7 +27,8 @@ pub async fn sayings() -> AppResult<Vec<crate::kook::saying::Saying>> {
 
 #[tauri::command]
 pub async fn login_qr_code() -> AppResult<String> {
-    auth::qr_code(&Api::new(None)?).await
+    let op = crate::diag::Operation::start("KOOK 扫码登录", "申请二维码");
+    op.complete(auth::qr_code(&Api::new(None)?).await)
 }
 
 #[tauri::command]

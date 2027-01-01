@@ -87,6 +87,15 @@ impl Playback {
         }
     }
 
+    fn wait(&mut self, state: &StateSink, op: &mut crate::diag::Operation, joined: bool) {
+        if joined && self.playing {
+            op.step("等待网页播放器恢复");
+        }
+        self.playing = false;
+        self.deadline = Instant::now() + STARTUP;
+        state(WatchState::Waiting);
+    }
+
     fn set_paused(&mut self, paused: bool, state: &StateSink) {
         if self.paused && !paused && !self.playing {
             self.deadline = Instant::now() + STARTUP;
@@ -154,6 +163,7 @@ impl Player {
         state(WatchState::Waiting);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn receive(
         &mut self,
         req: &Request,
@@ -162,15 +172,19 @@ impl Player {
         volume: &Volume,
         control: &mut mpsc::UnboundedReceiver<Control>,
         signaling: &Arc<dyn ShareSignaling>,
+        op: &mut crate::diag::Operation,
     ) -> AppResult<()> {
         let uid = grant.rtc_user_id.as_ref().unwrap_or(&req.user_id);
         let liver = grant.rtc_liver.as_ref().unwrap_or(&req.liver);
         let mut peers = PeerTracker::new(vec![uid.clone(), liver.clone()]);
         let mut resolver = ViewerResolver::default();
+        op.step("打开火山网页播放器");
         if !self.start(grant, uid, liver, volume) {
+            op.fail(&"打开指令未送达");
             return Ok(());
         }
         state(WatchState::Waiting);
+        op.step("等待网页播放器入房");
         let mut joined = false;
         let mut playback = Playback::waiting();
         let mut refresh = tokio::time::interval(REFRESH_EVERY);
@@ -178,9 +192,9 @@ impl Player {
         let viewers = |peers: &PeerTracker, resolver: &mut ViewerResolver| {
             emit_watch_viewers(resolver, signaling, state, &peers.list_with_self(uid), None);
         };
-        loop {
+        let reason = loop {
             let event = tokio::select! {
-                () = tokio::time::sleep_until(playback.deadline), if !playback.playing && !playback.paused => break,
+                () = tokio::time::sleep_until(playback.deadline), if !playback.playing && !playback.paused => break "画面等待超时",
                 _ = refresh.tick() => PlayerEvent::Expiring,
                 (viewers, limit) = resolver.next() => {
                     state(WatchState::Viewers { viewers, limit });
@@ -190,7 +204,7 @@ impl Player {
                     Some(Control::Player(event)) => event,
                     Some(Control::Volume) => {
                         if !(self.send)(PlayerCommand::Volume { volume: volume.load(Ordering::Relaxed) }) {
-                            break;
+                            break "音量指令未送达";
                         }
                         continue;
                     }
@@ -204,15 +218,15 @@ impl Player {
             };
             match event {
                 PlayerEvent::Joined => {
+                    if !playback.playing {
+                        op.step("等待网页播放器首帧");
+                    }
                     joined = true;
                     viewers(&peers, &mut resolver);
                 }
-                PlayerEvent::Waiting => {
-                    playback.playing = false;
-                    playback.deadline = Instant::now() + STARTUP;
-                    state(WatchState::Waiting);
-                }
+                PlayerEvent::Waiting => playback.wait(state, op, joined),
                 PlayerEvent::Playing => {
+                    op.step("网页播放器持续播放");
                     playback.playing = true;
                     state(WatchState::Playing);
                 }
@@ -242,17 +256,18 @@ impl Player {
                     let token = fetch_watch_token(signaling.as_ref(), req).await?;
                     grant.credentials.token.clone_from(&token);
                     if !(self.send)(PlayerCommand::Token { token }) {
-                        break;
+                        break "续期指令未送达";
                     }
                     refresh.reset();
                 }
-                PlayerEvent::Failed => break,
+                PlayerEvent::Failed => break "网页播放器报告失败",
                 PlayerEvent::Closed => {
                     self.closed = true;
                     return Err(AppError::Cancelled);
                 }
             }
-        }
+        };
+        op.fail(&reason);
         self.retire(state, control, playback.paused, joined).await;
         Ok(())
     }

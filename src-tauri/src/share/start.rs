@@ -86,6 +86,27 @@ pub(super) async fn native<T: Send + 'static>(
     rx.await.map_err(|_| AppError::Cancelled)?.take()
 }
 
+pub(super) async fn native_start<T: Send + 'static>(
+    op: &mut crate::diag::Operation,
+    init: impl FnOnce(mpsc::UnboundedSender<&'static str>) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let task = native(move || init(tx));
+    tokio::pin!(task);
+    loop {
+        tokio::select! {
+            biased;
+            Some(stage) = rx.recv() => op.step(stage),
+            result = &mut task => {
+                while let Ok(stage) = rx.try_recv() {
+                    op.step(stage);
+                }
+                return result;
+            }
+        }
+    }
+}
+
 pub(super) async fn until_stopped<T>(
     stop: &mut oneshot::Receiver<()>,
     operation: impl Future<Output = AppResult<T>>,
@@ -211,6 +232,44 @@ mod tests {
             .unwrap()
             .unwrap();
     }
+    #[tokio::test]
+    async fn progress_survives_native_failure_before_returning_a_handle() {
+        let mut op = crate::diag::Operation::start("开播测试", "排队");
+        let result = native_start(&mut op, |progress| {
+            progress.send("推流引擎").unwrap();
+            progress.send("启动 WGC 采集").unwrap();
+            Err::<(), _>(AppError::Other("测试错误".into()))
+        })
+        .await;
+        assert_eq!(result.unwrap_err().to_string(), "测试错误");
+        assert_eq!(op.stage(), "启动 WGC 采集");
+    }
+
+    #[tokio::test]
+    async fn cancelling_native_progress_detaches_the_late_callback() {
+        let mut op = crate::diag::Operation::start("开播测试", "排队");
+        let (tx, rx) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (done, ack) = oneshot::channel();
+        let progress = {
+            let starting = native_start(&mut op, move |progress| {
+                let _ = tx.send(progress.clone());
+                let _ = wait.recv();
+                let _ = done.send(progress.send("迟到的回调").is_err());
+                Ok(())
+            });
+            tokio::pin!(starting);
+            tokio::select! {
+                _ = &mut starting => panic!("任务过早完成"),
+                progress = rx => progress.unwrap(),
+            }
+        };
+        release.send(()).unwrap();
+        assert!(ack.await.unwrap());
+        assert!(progress.is_closed());
+        assert_eq!(op.stage(), "排队");
+    }
+
     #[tokio::test]
     async fn waiting_native_start_can_be_cancelled_without_running() {
         let (entered, running) = oneshot::channel();

@@ -20,6 +20,26 @@ impl Session {
     #[must_use]
     pub fn start(
         signaling: Arc<dyn ShareSignaling>,
+        req: Request,
+        generation: u64,
+        sink: Sink,
+        voice: VoiceEnded,
+        rebuilt: Rebuilt,
+    ) -> Self {
+        Self::start_with(
+            crate::diag::Operation::start("开播", "准备推流"),
+            signaling,
+            req,
+            generation,
+            sink,
+            voice,
+            rebuilt,
+        )
+    }
+
+    pub(crate) fn start_with(
+        mut op: crate::diag::Operation,
+        signaling: Arc<dyn ShareSignaling>,
         mut req: Request,
         generation: u64,
         sink: Sink,
@@ -33,13 +53,14 @@ impl Session {
             let mut push = Push::default();
             let r = run(
                 &signaling, &mut req, stop_rx, control_rx, &sink, voice, rebuilt, &mut push,
+                &mut op,
             )
             .await;
             stop_remote(signaling.as_ref(), &req, &mut push).await;
-            let message = r.err().map(|e| {
-                log::warn!("屏幕共享结束：{e}");
-                e.to_string()
-            });
+            if r.is_ok() {
+                op.finish("共享已停止");
+            }
+            let message = r.err().map(|e| e.to_string());
             sink(ShareEvent::Ended { message });
         });
         Self {

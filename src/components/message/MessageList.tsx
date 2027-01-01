@@ -158,7 +158,7 @@ export default function MessageList(p: Props) {
       if (!id || !el.isConnected) continue;
       const h = entryHeight(e);
       if (!Number.isFinite(h) || h > 50_000) {
-        logUiAnomaly("vlist-row-height", `虚拟消息行高异常 id=${id} height=${String(h)}`);
+        logUiAnomaly("vlist-row-height", `虚拟消息行高异常 height=${String(h)}`);
         continue;
       }
       if (h > 0 && heights.get(id) !== h) {

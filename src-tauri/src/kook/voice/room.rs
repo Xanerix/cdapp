@@ -113,7 +113,6 @@ impl Room {
         if paused {
             self.paused.insert(c.id.clone());
         }
-        log::info!("语音新音轨 成员 {} 暂停 {paused}", c.peer_id);
         self.mix(|m| m.add_track(c.ssrc, &c.peer_id));
         self.consumers.push(c);
         Some(self.offer(params))
@@ -160,8 +159,6 @@ impl Room {
                 }
             }
             "consumerPaused" | "consumerResumed" => {
-                let owner = consumer().and_then(|c| self.owners.get(c));
-                log::debug!("语音 {method} 成员 {owner:?}");
                 if let Some(c) = consumer() {
                     if method == "consumerPaused" {
                         self.paused.insert(c.to_owned());
@@ -191,7 +188,6 @@ impl Room {
                     .iter_mut()
                     .find(|c| c.id == id && !c.closed)?;
                 c.closed = true;
-                log::info!("语音音轨关闭 成员 {}", c.peer_id);
                 let ssrc = c.ssrc;
                 self.owners.remove(id);
                 self.paused.remove(id);

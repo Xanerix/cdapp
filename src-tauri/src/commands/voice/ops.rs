@@ -113,7 +113,7 @@ pub(super) async fn join(
             event,
         };
         if let Err(e) = sink_app.emit("voice://event", payload) {
-            log::warn!("事件广播失败：{e}");
+            log::warn!("发送语音事件失败：{e}");
         }
         if unauthorized {
             on_unauthorized(message);
@@ -124,14 +124,6 @@ pub(super) async fn join(
         deafened,
         mic_before_deaf,
     } = audio.unwrap_or_default();
-    log::info!(
-        "语音加入请求 platform={target_platform:?} channel_id={channel_id} request={request} generation={generation} audio_muted={muted} audio_deafened={deafened} mic_before_deaf={mic_before_deaf:?} ptt={} talk_open={} slot_muted={} slot_deafened={} input={:?}",
-        slot.push_to_talk,
-        slot.talk.open(),
-        slot.muted,
-        slot.deafened,
-        slot.input
-    );
     #[allow(clippy::needless_update)]
     let mic = MicPrefs {
         muted: muted || deafened,
@@ -187,12 +179,6 @@ pub(super) async fn leave(
         let mut slot = voice.0.lock().await;
         leave_voice_slot(&mut slot, request, platform)
     };
-    let left = old
-        .as_ref()
-        .map(|s| (s.platform, s.channel_id.clone(), s.generation));
-    log::info!(
-        "语音离开请求 request={request:?} platform={platform:?} stop_share={should_stop_share} left={left:?}"
-    );
     if should_stop_share {
         tokio::join!(stop_share(&app), async {
             if let Some(s) = old {
@@ -211,7 +197,6 @@ async fn control(voice: &VoiceState, generation: u64) -> AppResult<VoiceControl>
 }
 
 pub(super) async fn set_mic(generation: u64, paused: bool, voice: &VoiceState) -> AppResult<()> {
-    log::info!("语音闭麦请求 generation={generation} muted={paused}");
     control(voice, generation).await?.pause(paused).await
 }
 
@@ -220,6 +205,5 @@ pub(super) async fn set_deafen(
     deafened: bool,
     voice: &VoiceState,
 ) -> AppResult<()> {
-    log::info!("语音关耳机请求 generation={generation} deafened={deafened}");
     control(voice, generation).await?.deafen(deafened).await
 }

@@ -69,23 +69,8 @@ fn decode(msg: Message) -> Option<Value> {
     }
 }
 
-fn chain(e: &dyn std::error::Error) -> String {
-    let mut s = e.to_string();
-    let mut cur = e.source();
-    while let Some(c) = cur {
-        s.push_str(" <- ");
-        s.push_str(&c.to_string());
-        cur = c.source();
-    }
-    s
-}
-
 fn fmt_dur(d: Option<Duration>) -> String {
     d.map_or_else(|| "-".into(), |d| format!("{}ms", d.as_millis()))
-}
-
-fn redact(url: &str) -> &str {
-    url.split('?').next().unwrap_or(url)
 }
 
 fn gateway_request(url: &str) -> AppResult<tungstenite::http::Request<()>> {
@@ -184,15 +169,23 @@ pub async fn run<U, Fut, F>(
     let mut last_immediate = false;
     while !*stop.borrow() {
         let mut out = Outcome::default();
+        let mut op = crate::diag::Operation::start(
+            "KOOK 网关",
+            if session.is_some() {
+                "续传握手"
+            } else {
+                "获取网关地址"
+            },
+        );
         let result = tokio::select! {
-            r = connect_once(&mut fetch_url, &cfg, &mut session, &mut had_session, &mut out, &mut emit) => r,
+            r = connect_once(&mut fetch_url, &cfg, &mut session, &mut had_session, &mut out, &mut emit, &mut op) => r,
             _ = stop.changed() => break,
         };
         let lived = out.opened.map(|t| t.elapsed());
         let idle = out.last_frame.map(|t| t.elapsed());
         let err = match result {
             Err(AppError::Unauthorized(m)) => {
-                log::warn!("网关凭据失效");
+                op.fail(&"凭据失效");
                 emit(GatewayEvent::Expired(m));
                 break;
             }
@@ -211,13 +204,13 @@ pub async fn run<U, Fut, F>(
             backoff = (backoff * 2).min(cfg.max_backoff);
             d
         };
-        log::warn!(
-            "网关断开：{}；连接持续 {}，距最后一帧 {}，{}ms 后重连",
-            chain(&err),
+        op.fail(&format_args!(
+            "{}，连接持续 {}，距最后一帧 {}，{}ms 后重连",
+            crate::diag::format_error_chain(&err),
             fmt_dur(lived),
             fmt_dur(idle),
-            delay.as_millis(),
-        );
+            delay.as_millis()
+        ));
         emit(GatewayEvent::Disconnected {
             reason: err.to_string(),
             retry_in: delay,
@@ -249,6 +242,7 @@ async fn connect_once<U, Fut, F>(
     had_session: &mut bool,
     out: &mut Outcome,
     emit: &mut F,
+    op: &mut crate::diag::Operation,
 ) -> AppResult<()>
 where
     U: FnMut() -> Fut,
@@ -260,14 +254,11 @@ where
         Some(s) => s.resume_url(),
         None => fetch_url().await?,
     };
-    log::info!(
-        "连接网关 {}{}",
-        redact(&url),
-        if resuming { "（续传）" } else { "" }
-    );
-    let started = Instant::now();
+    if !resuming {
+        op.step("WebSocket 握手");
+    }
     let req = gateway_request(&url)?;
-    let ws = match timeout(cfg.connect_timeout, tokio_tungstenite::connect_async(req)).await {
+    let ws = match timeout(cfg.connect_timeout, crate::websocket::connect(req)).await {
         Err(_) => return Err(AppError::Other("连接网关超时".into())),
         Ok(Err(e)) => {
             if matches!(e, tungstenite::Error::Http(_)) && resuming {
@@ -276,15 +267,9 @@ where
             }
             return Err(e.into());
         }
-        Ok(Ok((ws, resp))) => {
-            log::info!(
-                "网关握手完成 {}，耗时 {}ms",
-                resp.status(),
-                started.elapsed().as_millis()
-            );
-            ws
-        }
+        Ok(Ok(ws)) => ws,
     };
+    op.step("等待 hello");
     out.opened = Some(Instant::now());
     let (tx, mut rx) = ws.split();
 
@@ -298,7 +283,6 @@ where
         .pointer("/d/code")
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    log::debug!("网关 hello：{hello}");
     if hello.get("s").and_then(Value::as_i64) != Some(1) || code != 0 {
         *session = None;
         out.immediate = resuming;
@@ -311,6 +295,7 @@ where
 
     let mut resume_deadline = None;
     if resuming {
+        op.step("等待续传确认");
         resume_deadline = Some(Instant::now() + cfg.resume_timeout);
     } else {
         let id = hello
@@ -327,7 +312,11 @@ where
             id: id.clone(),
             sn: 0,
         });
-        log::info!("网关新会话 {}", short(&id));
+        op.step(if *had_session {
+            "重建后接收事件"
+        } else {
+            "接收事件"
+        });
         let kind = if *had_session {
             ReadyKind::Rebuilt
         } else {
@@ -340,18 +329,12 @@ where
         });
     }
 
-    pump((tx, rx), cfg, session, resume_deadline, out, emit).await
+    pump((tx, rx), cfg, session, resume_deadline, out, emit, op).await
 }
 
-fn short(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
-}
-
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 type Parts = (
-    futures_util::stream::SplitSink<Ws, Message>,
-    futures_util::stream::SplitStream<Ws>,
+    futures_util::stream::SplitSink<crate::websocket::Socket, Message>,
+    futures_util::stream::SplitStream<crate::websocket::Socket>,
 );
 
 async fn pump<F: FnMut(GatewayEvent)>(
@@ -361,6 +344,7 @@ async fn pump<F: FnMut(GatewayEvent)>(
     mut resume_deadline: Option<Instant>,
     out: &mut Outcome,
     emit: &mut F,
+    op: &mut crate::diag::Operation,
 ) -> AppResult<()> {
     let mut ticker = tokio::time::interval(cfg.heartbeat);
     ticker.tick().await;
@@ -395,7 +379,8 @@ async fn pump<F: FnMut(GatewayEvent)>(
             }
             () = until(resume_deadline) => {
                 resume_deadline = None;
-                log::warn!("续传 {}ms 内未收到 s:6，按重建补偿", cfg.resume_timeout.as_millis());
+                log::warn!("{op} 续传 {}ms 内未收到 s:6，按重建补偿", cfg.resume_timeout.as_millis());
+                op.step("重建后接收事件");
                 let id = session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
                 emit(GatewayEvent::Ready { session_id: id, kind: ReadyKind::Rebuilt });
             }
@@ -442,13 +427,13 @@ async fn pump<F: FnMut(GatewayEvent)>(
                         out.stable = true;
                     }
                     Some(5) => {
-                        log::info!("网关要求重连：{}", v.get("d").unwrap_or(&Value::Null));
+                        log::info!("{op} 服务端要求重连");
                         *session = None;
                         out.immediate = true;
                         return Err(AppError::Other("服务端要求重连".into()));
                     }
                     Some(6) if resume_deadline.take().is_some() => {
-                        log::info!("网关续传完成");
+                        op.step("续传后接收事件");
                         out.stable = true;
                         let id = session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
                         emit(GatewayEvent::Ready { session_id: id, kind: ReadyKind::Resumed });

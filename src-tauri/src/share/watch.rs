@@ -101,8 +101,8 @@ impl Session {
             signaling,
             req,
             generation,
-            state,
-            (frames, None),
+            (state, frames, None),
+            crate::diag::Operation::start("观看", "准备播放器"),
             voice,
             rebuilt,
         )
@@ -112,8 +112,8 @@ impl Session {
         signaling: Arc<dyn ShareSignaling>,
         req: Request,
         generation: u64,
-        state: StateSink,
-        (frames, player): (FrameSink, Option<PlayerSink>),
+        (state, frames, player): (StateSink, FrameSink, Option<PlayerSink>),
+        mut op: crate::diag::Operation,
         voice: super::push::VoiceEnded,
         rebuilt: super::push::Rebuilt,
     ) -> Self {
@@ -132,12 +132,13 @@ impl Session {
             });
             let r = runner::run(
                 &signaling, &req, stop_rx, control_rx, &state, out, &vol, voice, rebuilt, player,
+                &mut op,
             )
             .await;
-            let message = r.err().map(|e| {
-                log::warn!("观看屏幕共享结束：{e}");
-                e.to_string()
-            });
+            if r.is_ok() {
+                op.finish("观看已停止");
+            }
+            let message = r.err().map(|e| e.to_string());
             state(WatchState::Ended { message });
         });
         Self {

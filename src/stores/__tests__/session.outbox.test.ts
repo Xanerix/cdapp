@@ -27,6 +27,7 @@ const {
 } = await import("../session");
 const { ui, setUi, currentKey } = await import("../ui");
 const vs = await import("../voice");
+const { resetDiagDedup } = await import("../../lib/diag");
 
 beforeAll(() => installSessionMocks());
 beforeEach(() => resetKookSession(logout, setSession));
@@ -37,6 +38,7 @@ const ids = (c: string) => session.messages[c].map((x) => x.id);
 const file = (name: string, size: number, type = "") => new File([new Uint8Array(size)], name, { type });
 const uploads = () => calls.filter((c) => c.cmd === "upload");
 const sends = () => calls.filter((c) => c.cmd === "send_message");
+const logs = () => calls.filter((c) => c.cmd === "client_log").map((c) => c.args.message as string);
 const ev = (generation: number, event: import("../voice").VoiceEvent, channelId = "V1") => vs.onVoiceEvent({ generation, channelId, event });
 
 test("发送结果写回发起时的频道", async () => {
@@ -50,6 +52,39 @@ test("发送结果写回发起时的频道", async () => {
   expect(calls.find((c) => c.cmd === "send_message")!.args.channelId).toBe("A-t1");
   expect(session.messages["A-t1"].map((m) => m.id)).toEqual(["m1"]);
   expect(session.messages["A-t2"]).toEqual([]);
+});
+
+test("发件箱按失败阶段定位附件上传、投递和恢复，不记录正文、地址或文件名", async () => {
+  await selectGuild("A");
+  calls.length = 0;
+  resetDiagDedup();
+  auto.send_message = () => ({ msg_id: "m1", msg_timestamp: 1 });
+  send(T1, "私密消息内容");
+  await settle();
+  expect(logs()).toEqual([]);
+  auto.upload = fail("rejected");
+  stageFiles(ui.target, [file("私密文件名.png", 4, "image/png")]);
+  submit(ui.target, "");
+  await settle();
+  expect(logs()).toHaveLength(1);
+  expect(logs()[0]).toContain("上传附件失败");
+  auto.upload = () => ({ url: "https://img/private-path.png" });
+  auto.send_message = fail("not_sent");
+  retry("A-t1", box()[0].localId);
+  await settle();
+  expect(logs()).toHaveLength(2);
+  expect(logs()[1]).toContain("上传后发送失败");
+  auto.send_message = () => ({ msg_id: "m2", msg_timestamp: 2 });
+  retry("A-t1", box()[0].localId);
+  await settle();
+  expect(logs()).toHaveLength(3);
+  expect(logs()[2]).toContain("重试成功");
+  auto.send_message = fail("uncertain");
+  send(T1, "私密消息内容");
+  await settle();
+  expect(logs()).toHaveLength(4);
+  expect(logs()[3]).toContain("结果待核对");
+  expect(logs().join(" ")).not.toMatch(/私密|private-path|A-t1/);
 });
 
 test("发送期间显示发送中，成功后只留一条消息", async () => {

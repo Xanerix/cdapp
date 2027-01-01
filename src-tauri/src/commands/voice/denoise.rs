@@ -34,7 +34,7 @@ pub(super) fn still_wants_agora(slot: &VoiceSlot) -> bool {
 
 fn emit_denoise_fallback(app: &AppHandle, reason: &str) {
     if let Err(e) = app.emit("denoise://fallback", reason) {
-        log::warn!("事件广播失败：{e}");
+        log::warn!("发送降噪回退事件失败：{e}");
     }
 }
 

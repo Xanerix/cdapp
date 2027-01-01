@@ -12,8 +12,15 @@ use crate::error::{AppError, AppResult};
 
 #[allow(clippy::missing_errors_doc)]
 pub fn relocate(target: &Path) -> AppResult<()> {
+    let mut op = crate::diag::Operation::start("迁移数据", "检查目标目录");
+    let result = relocate_inner(target, &mut op);
+    op.complete(result)
+}
+
+fn relocate_inner(target: &Path, op: &mut crate::diag::Operation) -> AppResult<()> {
     let s = ready()?;
     let target = checked_target(&s.root, target)?;
+    op.step("等待写入结束");
     let _g = GATE
         .write()
         .map_err(|_| AppError::Other("存储锁失效".into()))?;
@@ -21,9 +28,12 @@ pub fn relocate(target: &Path) -> AppResult<()> {
         return Err(AppError::Other("数据目录正在迁移".into()));
     }
     if target.join(MARKER).is_file() {
+        op.step("切换到已有数据目录");
         write_location(&s.fixed, as_custom(s, &target))?;
     } else {
+        op.step("复制并校验数据");
         install_root(&s.root, &target)?;
+        op.step("保存新目录位置");
         write_location_full(&s.fixed, as_custom(s, &target), Some(&s.root))?;
     }
     FROZEN.store(true, Ordering::SeqCst);

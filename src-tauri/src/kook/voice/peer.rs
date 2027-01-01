@@ -87,7 +87,6 @@ impl PeerConnectionEventHandler for Handler {
 
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
         let sink = self.remote.clone();
-        log::info!("语音收到远端音轨 {:?}", self.leg);
         tauri::async_runtime::spawn(async move {
             while let Some(ev) = track.poll().await {
                 match ev {
@@ -105,7 +104,6 @@ impl PeerConnectionEventHandler for Handler {
                         }
                     }
                     TrackRemoteEvent::OnEnded => {
-                        log::info!("语音远端音轨结束");
                         break;
                     }
                     _ => {}

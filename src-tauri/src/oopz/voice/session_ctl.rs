@@ -119,22 +119,8 @@ impl ConnectedSession<'_> {
             self.failed_at = None;
         }
         let acts = self.mic_ctl.set_muted(muted);
-        log::info!(
-            "OOPZ 控制闭麦 muted={muted} server_disabled={} mic_muted={} running={} actions={acts:?}",
-            self.server_disabled,
-            self.mic_ctl.muted(),
-            self.mic_ctl.running()
-        );
         let err = self.sync_mic_change(acts, "同步").await;
-        let eff_mute = self.effective_mute();
-        let ds_res = self.send_voice_state();
-        log::info!(
-            "OOPZ 闭麦同步完成 eff_mute={eff_mute} deafened={} mic_muted={} running={} send_data={:?}",
-            self.deafened,
-            self.mic_ctl.muted(),
-            self.mic_ctl.running(),
-            ds_res.as_ref().err()
-        );
+        self.send_voice_state();
         let _ = reply.send(err.map_or(Ok(()), |e| Err(AppError::Other(e))));
     }
 
@@ -150,7 +136,6 @@ impl ConnectedSession<'_> {
             log::warn!("OOPZ set_deafen({on}) 失败：{msg}");
             msg
         });
-        log::info!("OOPZ 控制关耳机 deafened={on} mic_change={change:?}");
         if on {
             if let Some(p) = self.playback.take() {
                 p.stop().await;
@@ -167,26 +152,12 @@ impl ConnectedSession<'_> {
                 self.failed_at = None;
             }
             let acts = self.mic_ctl.set_muted(muted);
-            log::info!(
-                "OOPZ 听筒联动闭麦 muted={muted} server_disabled={} mic_muted={} running={} actions={acts:?}",
-                self.server_disabled,
-                self.mic_ctl.muted(),
-                self.mic_ctl.running()
-            );
             let mic_err = self.sync_mic_change(acts, "听筒联动").await;
             if err.is_none() {
                 err = mic_err;
             }
         }
-        let eff_mute = self.effective_mute();
-        let ds_res = self.send_voice_state();
-        log::info!(
-            "OOPZ 关耳机同步完成 eff_mute={eff_mute} deafened={} mic_muted={} running={} send_data={:?}",
-            self.deafened,
-            self.mic_ctl.muted(),
-            self.mic_ctl.running(),
-            ds_res.as_ref().err()
-        );
+        self.send_voice_state();
         let _ = reply.send(err.map_or(Ok(()), |e| Err(AppError::Other(e))));
     }
 
@@ -194,12 +165,7 @@ impl ConnectedSession<'_> {
         match ev {
             CaptureEvent::Started { epoch, device } if epoch == self.cap_epoch => {
                 self.failed_at = None;
-                let acts = self.mic_ctl.on_started(Some(device.clone()));
-                log::info!(
-                    "OOPZ CaptureEvent::Started epoch={epoch} device={device} mic_muted={} running={} actions={acts:?}",
-                    self.mic_ctl.muted(),
-                    self.mic_ctl.running()
-                );
+                let acts = self.mic_ctl.on_started(Some(device));
                 let _ = self.apply_mic(acts).await;
             }
             CaptureEvent::Failed {
@@ -209,13 +175,10 @@ impl ConnectedSession<'_> {
             } if epoch == self.cap_epoch => {
                 self.failed_at = matches!(status, MicStatus::NoDevice | MicStatus::DeviceLost)
                     .then(Instant::now);
-                let acts = self.mic_ctl.on_failed(status, message.clone());
-                log::warn!(
-                    "OOPZ CaptureEvent::Failed epoch={epoch} status={status:?} message={message} retry_armed={} mic_muted={} running={} actions={acts:?}",
-                    self.failed_at.is_some(),
-                    self.mic_ctl.muted(),
-                    self.mic_ctl.running()
-                );
+                if self.failed_at.is_some() {
+                    log::info!("OOPZ 麦克风设备不可用，准备重试采集");
+                }
+                let acts = self.mic_ctl.on_failed(status, message);
                 let _ = self.apply_mic(acts).await;
             }
             CaptureEvent::Level { epoch, level } if epoch == self.cap_epoch => {

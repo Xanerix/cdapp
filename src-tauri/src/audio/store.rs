@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::fs;
 use std::io;
 use std::sync::Mutex;
@@ -60,7 +61,7 @@ impl AudioPrefs {
 
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Self {
-        serde_json::from_slice::<Self>(bytes)
+        crate::storage::parse_config::<Self>(FILE, bytes)
             .unwrap_or_default()
             .sanitized()
     }
@@ -68,9 +69,7 @@ impl AudioPrefs {
 
 #[must_use]
 pub fn load() -> AudioPrefs {
-    crate::storage::config_file(FILE)
-        .and_then(|p| fs::read(p).ok())
-        .map_or_else(AudioPrefs::default, |b| AudioPrefs::parse(&b))
+    crate::storage::read_config(FILE).map_or_else(AudioPrefs::default, |b| AudioPrefs::parse(&b))
 }
 
 /// # Errors

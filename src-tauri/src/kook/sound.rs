@@ -152,10 +152,7 @@ async fn download(api: &Api, url: &str, path: &std::path::Path) -> bool {
             log::warn!("音效下载返回空响应 {clean}");
             false
         }
-        Err(e) => {
-            log::warn!("音效下载失败 {clean}：{e}");
-            false
-        }
+        Err(_) => false,
     }
 }
 

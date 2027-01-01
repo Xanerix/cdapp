@@ -1,5 +1,4 @@
-use std::error::Error as StdError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_updater::{Error as UpdaterError, Update, Updater, UpdaterExt};
@@ -9,6 +8,7 @@ use url::Url;
 use super::channel::parse_endpoint_list;
 use super::channel::{UpdateChannel, source_label};
 use super::{UpdateInfo, UpdateProgress, format_date, release_url};
+use crate::diag::format_error_chain;
 use crate::error::{AppError, AppResult};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -20,20 +20,6 @@ pub struct PendingUpdate {
     update: Box<Update>,
     source_index: usize,
     endpoints: Vec<Url>,
-}
-
-pub(super) fn format_error_chain(err: &dyn StdError) -> String {
-    let mut out = err.to_string();
-    let mut current = err.source();
-    while let Some(cause) = current {
-        let part = cause.to_string();
-        if !part.is_empty() && !out.ends_with(&part) {
-            out.push_str(" -> ");
-            out.push_str(&part);
-        }
-        current = cause.source();
-    }
-    out
 }
 
 fn is_retryable_network_status(msg: &str) -> bool {
@@ -162,11 +148,7 @@ fn into_info(update: &Update, channel: UpdateChannel) -> UpdateInfo {
     }
 }
 
-async fn check_with_retry(
-    updater: &Updater,
-    label: &str,
-    endpoint: &Url,
-) -> Result<Option<Update>, UpdaterError> {
+async fn check_with_retry(updater: &Updater, label: &str) -> Result<Option<Update>, UpdaterError> {
     let mut attempt = 0;
     loop {
         match updater.check().await {
@@ -174,7 +156,8 @@ async fn check_with_retry(
             Err(e) if attempt < TRANSIENT_RETRY_LIMIT && is_retryable_error(&e) => {
                 attempt += 1;
                 log::warn!(
-                    "{label}检查更新遇临时网络异常（{endpoint}），准备第 {attempt} 次重试：{}",
+                    "{label}检查更新遇临时网络异常，{}ms 后第 {attempt} 次重试：{}",
+                    RETRY_BACKOFF.as_millis(),
                     format_error_chain(&e)
                 );
                 tokio::time::sleep(RETRY_BACKOFF).await;
@@ -190,44 +173,32 @@ pub async fn check<R: Runtime>(
 ) -> AppResult<Option<(UpdateInfo, PendingUpdate)>> {
     let endpoints = resolve_endpoints(channel)?;
     let mut last_error: Option<UpdaterError> = None;
+    let started = Instant::now();
+    let channel_name = channel.label();
 
     for (idx, endpoint) in endpoints.iter().enumerate() {
         let label = source_label(endpoint);
+        let source = format!("{channel_name} {label} {}/{}", idx + 1, endpoints.len());
+        let attempt = Instant::now();
+        log::info!("检查更新 {source}，请求版本清单");
         let updater = match build_updater(app, endpoint.clone(), CHECK_TIMEOUT) {
             Ok(u) => u,
             Err(e) => {
-                log::warn!(
-                    "创建更新器失败（{}，{}，{}）：{}",
-                    label,
-                    channel.label(),
-                    endpoint,
-                    format_error_chain(&e)
-                );
+                log::warn!("{source} 创建更新器失败：{}", format_error_chain(&e));
                 last_error = Some(e);
                 continue;
             }
         };
-
-        match check_with_retry(&updater, label, endpoint).await {
+        let result = check_with_retry(&updater, label).await;
+        let total = started.elapsed().as_millis();
+        match result {
             Ok(Some(update)) => {
                 let info = into_info(&update, channel);
-                if idx > 0 {
-                    log::info!(
-                        "已通过备用源（{}）检测到新版本（{}）：{} -> {}",
-                        label,
-                        channel.label(),
-                        info.current_version,
-                        info.version
-                    );
-                } else {
-                    log::info!(
-                        "通过{}检测到新版本（{}）：{} -> {}",
-                        label,
-                        channel.label(),
-                        info.current_version,
-                        info.version
-                    );
-                }
+                log::info!(
+                    "{source} 发现新版本 {} → {}，共 {total}ms",
+                    info.current_version,
+                    info.version
+                );
                 return Ok(Some((
                     info,
                     PendingUpdate {
@@ -238,48 +209,31 @@ pub async fn check<R: Runtime>(
                 )));
             }
             Ok(None) => {
-                if idx > 0 {
-                    log::info!(
-                        "已通过备用源（{}）确认当前已是最新版本（{}）",
-                        label,
-                        channel.label()
-                    );
-                }
+                log::info!("{source} 已是最新版本，共 {total}ms");
                 return Ok(None);
             }
             Err(UpdaterError::TargetNotFound(_) | UpdaterError::TargetsNotFound(_)) => {
-                log::info!("当前平台暂无对应更新包（{}，{}）", label, channel.label());
+                log::info!("{source} 当前平台暂无更新包，共 {total}ms");
                 return Ok(None);
             }
             Err(e) => {
-                let detail = format_error_chain(&e);
-                if idx + 1 < endpoints.len() {
-                    log::warn!(
-                        "{}检查更新失败（{}，{}），静默回退下一源：{}",
-                        label,
-                        channel.label(),
-                        endpoint,
-                        detail
-                    );
+                let next = if idx + 1 < endpoints.len() {
+                    "切换更新源"
                 } else {
-                    log::warn!(
-                        "{}检查更新失败（{}，{}）：{}",
-                        label,
-                        channel.label(),
-                        endpoint,
-                        detail
-                    );
-                }
+                    "无可用更新源"
+                };
+                let detail = match &e {
+                    UpdaterError::ReleaseNotFound => "更新源未返回成功的 HTTP 状态".to_owned(),
+                    _ => format_error_chain(&e),
+                };
+                log::warn!(
+                    "{source} 检查更新失败，耗时 {}ms，{next}：{detail}",
+                    attempt.elapsed().as_millis()
+                );
                 last_error = Some(e);
             }
         }
     }
-
-    log::warn!(
-        "全部更新源检查失败（{}，共尝试 {} 个源）",
-        channel.label(),
-        endpoints.len()
-    );
     Err(last_error
         .as_ref()
         .map_or_else(|| AppError::Other("检查更新失败".into()), map_check_error))
@@ -310,6 +264,7 @@ where
                 }
             },
             || {
+                log::info!("更新包下载完成，开始验证签名");
                 on_progress(&UpdateProgress::Verifying);
             },
         )
@@ -326,12 +281,21 @@ where
 {
     let mut attempt = 0;
     loop {
+        let started = Instant::now();
+        log::info!("{label} 开始下载更新 v{}", source.version);
         match download_single(source, on_progress).await {
-            Ok(bytes) => return Ok(bytes),
+            Ok(bytes) => {
+                log::info!(
+                    "{label} 更新包校验通过，共 {}ms",
+                    started.elapsed().as_millis()
+                );
+                return Ok(bytes);
+            }
             Err(e) if attempt < TRANSIENT_RETRY_LIMIT && is_retryable_error(&e) => {
                 attempt += 1;
                 log::warn!(
-                    "{label}下载更新遇临时网络异常，准备第 {attempt} 次重试：{}",
+                    "{label}下载更新遇临时网络异常，{}ms 后第 {attempt} 次重试：{}",
+                    RETRY_BACKOFF.as_millis(),
                     format_error_chain(&e)
                 );
                 tokio::time::sleep(RETRY_BACKOFF).await;
@@ -377,14 +341,15 @@ where
                     Ok(u) => u,
                     Err(e) => {
                         log::warn!(
-                            "创建备用源更新器失败（{label}，{endpoint}）：{}",
+                            "创建备用源更新器失败（{label}）：{}",
                             format_error_chain(&e)
                         );
                         last_err = map_download_error(&e);
                         continue;
                     }
                 };
-                match check_with_retry(&updater, label, endpoint).await {
+                log::info!("切换到{label}，重新核对版本 v{expected_version}");
+                match check_with_retry(&updater, label).await {
                     Ok(Some(candidate)) if candidate.version == expected_version => {
                         on_progress(&UpdateProgress::Downloading {
                             downloaded: 0,
@@ -392,9 +357,6 @@ where
                         });
                         match download_with_retry(&candidate, label, &on_progress).await {
                             Ok(bytes) => {
-                                log::info!(
-                                    "已通过备用源（{label}）完成更新包下载与校验（v{expected_version}）"
-                                );
                                 *pending.update = candidate;
                                 pending.source_index = idx;
                                 return Ok(bytes);
@@ -419,14 +381,13 @@ where
                     }
                     Err(e) => {
                         log::warn!(
-                            "备用源（{label}）获取更新清单失败（{endpoint}）：{}",
+                            "备用源（{label}）获取更新清单失败：{}",
                             format_error_chain(&e)
                         );
                     }
                 }
             }
 
-            log::warn!("全部更新源下载或校验均失败（v{expected_version}）");
             Err(last_err)
         }
     }
@@ -436,6 +397,7 @@ pub async fn install(
     mut pending: PendingUpdate,
     bytes: Vec<u8>,
 ) -> Result<(), (PendingUpdate, AppError)> {
+    log::info!("开始安装已校验的更新 v{}", pending.update.version);
     let fallback = pending.update.clone();
     let update = (*pending.update).restart_after_install(true);
     let run = tauri::async_runtime::spawn_blocking(move || {

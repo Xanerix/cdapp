@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cdapp_lib::audio::capture::Source;
-use cdapp_lib::audio::denoise::{Denoise, Mode};
+use cdapp_lib::audio::denoise::{self, Denoise, Mode};
 use cdapp_lib::audio::output::Sink as Out;
 use cdapp_lib::kook::api::Api;
 use cdapp_lib::kook::voice::{MicPrefs, Phase, Sink, Tap, VoiceEvent, VoiceSession, start_with};
@@ -14,6 +14,12 @@ fn env(key: &str) -> String {
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| panic!("缺少环境变量 {key}"))
+}
+
+fn prepared_denoise() -> Denoise {
+    let wasm = std::fs::read(env("DENOISE_WASM")).unwrap();
+    denoise::prepare(&wasm).unwrap();
+    Denoise::default()
 }
 
 fn start(token: &str, channel: &str, prefs: MicPrefs) -> (VoiceSession, Log) {
@@ -97,14 +103,7 @@ async fn level_over(log: &Log, secs: u64) -> f64 {
 #[ignore = "需要真实账号与语音频道"]
 async fn denoise_on_uplink() {
     let (token, ch) = (env("CDAPP_LIVE_TOKEN"), env("CDAPP_LIVE_VOICE"));
-    let api = Api::new(Some(token.clone())).unwrap();
-    cdapp_lib::kook::denoise_asset::ensure_license(&api)
-        .await
-        .unwrap();
-    let wasm = std::fs::read(env("DENOISE_WASM")).unwrap();
-    cdapp_lib::audio::denoise::prepare(&wasm).unwrap();
-
-    let denoise = Denoise::default();
+    let denoise = prepared_denoise();
     let (a, la) = start(
         &token,
         &ch,
@@ -122,16 +121,17 @@ async fn denoise_on_uplink() {
     denoise.set(true);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let rnn = level_over(&la, 4).await;
-    denoise.set_mode(Mode::Kook);
+    denoise::set_authorized(true);
+    denoise.set_mode(Mode::Agora);
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let kook = level_over(&la, 4).await;
+    let agora = level_over(&la, 4).await;
     tokio::time::sleep(Duration::from_secs(6)).await;
     let late = level_over(&la, 4).await;
     denoise.set(false);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let back = level_over(&la, 3).await;
     println!(
-        "推流电平 关闭 {off:.1} RNNoise {rnn:.1} KOOK {kook:.1} KOOK12秒后 {late:.1} 再关闭 {back:.1}"
+        "推流电平 关闭 {off:.1} RNNoise {rnn:.1} Agora {agora:.1} Agora 12 秒后 {late:.1} 再关闭 {back:.1}"
     );
     let ended = la.lock().unwrap().iter().any(|e| {
         matches!(
@@ -144,10 +144,11 @@ async fn denoise_on_uplink() {
     });
     a.leave().await;
     assert!(!ended, "会话失败");
+    assert!(!denoise::broken(), "Agora 降噪故障回退");
     assert!(off > 30.0, "关闭降噪时应有电平");
     assert!(rnn < off - 5.0, "RNNoise 应降低电平");
-    assert!(kook < off - 10.0, "KOOK 降噪应降低电平");
-    assert!(late < off - 10.0, "KOOK 降噪应持续有效");
+    assert!(agora < off - 10.0, "Agora 降噪应降低电平");
+    assert!(late < off - 10.0, "Agora 降噪应持续有效");
     assert!(back > off - 5.0, "关闭后应恢复");
 }
 
@@ -159,14 +160,7 @@ async fn denoise_reaches_remote() {
         env("CDAPP_LIVE_TOKEN2"),
         env("CDAPP_LIVE_VOICE"),
     );
-    let api = Api::new(Some(main.clone())).unwrap();
-    cdapp_lib::kook::denoise_asset::ensure_license(&api)
-        .await
-        .unwrap();
-    let wasm = std::fs::read(env("DENOISE_WASM")).unwrap();
-    cdapp_lib::audio::denoise::prepare(&wasm).unwrap();
-
-    let denoise = Denoise::default();
+    let denoise = prepared_denoise();
     let tap: Tap = Arc::default();
     let (a, la) = start(
         &main,
@@ -198,11 +192,12 @@ async fn denoise_reaches_remote() {
     denoise.set(true);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let rnn = record(&tap, 4).await;
-    denoise.set_mode(Mode::Kook);
+    denoise::set_authorized(true);
+    denoise.set_mode(Mode::Agora);
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let kook = record(&tap, 4).await;
+    let agora = record(&tap, 4).await;
     tokio::time::sleep(Duration::from_secs(6)).await;
-    let kook_late = record(&tap, 4).await;
+    let agora_late = record(&tap, 4).await;
 
     let line = |name: &str, x: &[f32]| {
         println!(
@@ -214,14 +209,15 @@ async fn denoise_reaches_remote() {
     };
     line("关闭", &off);
     line("RNNoise", &rnn);
-    line("KOOK", &kook);
-    line("KOOK 12 秒后", &kook_late);
+    line("Agora", &agora);
+    line("Agora 12 秒后", &agora_late);
 
     a.leave().await;
     b.leave().await;
 
+    assert!(!denoise::broken(), "Agora 降噪故障回退");
     assert!(rms(&off) > 0.02, "关闭降噪时应收到噪声");
     assert!(rms(&rnn) < rms(&off) * 0.7, "RNNoise 应降低能量");
-    assert!(rms(&kook) < rms(&off) * 0.5, "KOOK 降噪应降低能量");
-    assert!(rms(&kook_late) < rms(&off) * 0.5, "KOOK 降噪应持续有效");
+    assert!(rms(&agora) < rms(&off) * 0.5, "Agora 降噪应降低能量");
+    assert!(rms(&agora_late) < rms(&off) * 0.5, "Agora 降噪应持续有效");
 }

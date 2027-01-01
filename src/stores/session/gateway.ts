@@ -1,4 +1,4 @@
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "../../lib/api/events";
 import { api, MsgType, type Platform, type Raw } from "../../lib/api";
 import { emitClientLog, logUiAnomaly, type LogLevel } from "../../lib/diag";
 import { parseStandaloneInviteText } from "../../lib/inviteLink";
@@ -94,6 +94,7 @@ export async function resync(quiet = false, platform?: Platform) {
   }
   const same = () =>
     targets.every((p) => my[p] === syncGen[p] && (p === "oopz" ? gens.oopz === st.oopzAccount : gens.kook === st.account));
+  const started = performance.now();
   const activations = matches("kook")
     ? Promise.all([...visited].filter((id) => guildPlatform(id) === "kook").map((id) => activate(id)))
     : Promise.resolve([] as boolean[]);
@@ -106,23 +107,27 @@ export async function resync(quiet = false, platform?: Platform) {
   const ids = Object.keys(session.messages)
     .filter((k) => !isDmKey(k) && matches(channelPlatform(k)) && !isUnjoinedKookVoice(k))
     .sort((a, b) => Number(b === cur) - Number(a === cur));
-  let failed = 0;
+  const failures = { channels: 0, conversations: 0, messages: 0, activate: 0, access: 0, unread: 0 };
   for (const id of ids) {
     if (!same()) return;
-    if (!(await refreshLatest(id))) failed++;
+    if (!(await refreshLatest(id))) failures.channels++;
   }
-  if (session.dmList.loaded && !(await loadDms(false, targets.length === 1 ? targets[0] : undefined))) failed++;
+  if (session.dmList.loaded && !(await loadDms(false, targets.length === 1 ? targets[0] : undefined))) failures.conversations++;
   for (const code of dmCodes) {
     if (!same()) return;
-    if (!(await refreshDm(code))) failed++;
+    if (!(await refreshDm(code))) failures.messages++;
   }
-  failed += (await activations).filter((ok) => !ok).length;
-  failed += (await accesses).filter((ok) => !ok).length;
+  failures.activate = (await activations).filter((ok) => !ok).length;
+  failures.access = (await accesses).filter((ok) => !ok).length;
   if (!same()) return;
-  failed += (await Promise.all(targets.map((p) => syncUnread(p)))).filter((ok) => !ok).length;
+  failures.unread = (await Promise.all(targets.map((p) => syncUnread(p)))).filter((ok) => !ok).length;
   if (!same()) return;
   for (const p of targets) syncPending[p] = false;
-  if (failed) diag(`补偿完成，${failed} 项失败`, "warn");
+  const failed = Object.entries(failures).filter(([, count]) => count > 0).map(([step, count]) => `${step}=${count}`).join(" ");
+  const elapsed = Math.round(performance.now() - started);
+  if (failed || elapsed >= 5_000 || !quiet) {
+    diag(`${targets.join("/")} 网关数据补偿耗时 ${elapsed}ms，${failed ? `失败项 ${failed}` : "已同步"}`, failed ? "warn" : "info");
+  }
   for (const p of targets) setGatewayState(p, "online", null);
   setSession("recovery", quiet && !failed ? null : failed ? "partial" : "rebuilt");
 }
@@ -152,7 +157,6 @@ export const diag = (message: string, level: LogLevel = "info") => emitClientLog
 export function onGatewayStatus(st: GatewayStatus) {
   if (st.platform && (session.me || session.oopz) && !platformMeId(st.platform)) return;
   const platform: Platform = st.platform ?? (!session.me && session.oopz ? "oopz" : "kook");
-  diag(st.state === "disconnected" ? `网关状态 disconnected，${st.retry_in_ms}ms 后重连` : `网关状态 ready ${st.kind}`);
   if (st.state === "disconnected") {
     syncGen[platform]++;
     setGatewayState(platform, "reconnecting", { reason: st.reason, retryAt: Date.now() + st.retry_in_ms });
@@ -252,7 +256,7 @@ export function onEvent(d: Raw) {
     if (!firstSeen(rawMsgId)) return;
     const rawChannel = d.toUserId ?? d.target_id;
     if (rawChannel === undefined || rawChannel === null || String(rawChannel) === "") {
-      logUiAnomaly("gw-group-no-channel", `网关群消息缺少频道标识 msgId=${rawMsgId}`);
+      logUiAnomaly("gw-group-no-channel", "网关群消息缺少频道标识");
       return;
     }
     const content = parse(d.content);

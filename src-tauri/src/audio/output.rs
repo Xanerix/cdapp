@@ -237,6 +237,7 @@ fn open(
     mixer: &Arc<Mutex<Mixer>>,
     signal: &std::sync::mpsc::Sender<cpal::Error>,
 ) -> Result<cpal::Stream, String> {
+    let started = std::time::Instant::now();
     let fail = |e: cpal::Error| format!("无法打开扬声器：{e}");
     let cfg = device.default_output_config().map_err(fail)?;
     let cfg = device
@@ -288,6 +289,13 @@ fn open(
     }
     .map_err(fail)?;
     stream.play().map_err(fail)?;
+    log::info!(
+        "扬声器播放已启动，{}Hz {} 声道 {:?}，打开耗时 {}ms",
+        config.sample_rate,
+        config.channels,
+        cfg.sample_format(),
+        started.elapsed().as_millis()
+    );
     Ok(stream)
 }
 
@@ -309,10 +317,7 @@ fn run_device(
             return failed("没有可用的扬声器".into());
         };
         if fell_back {
-            log::warn!(
-                "所选扬声器不可用，改用系统默认设备 {}",
-                device_name(&device)
-            );
+            log::warn!("所选扬声器不可用，改用系统默认设备");
             target = None;
         }
         let (sig_tx, sig_rx) = std::sync::mpsc::channel();
@@ -361,7 +366,7 @@ fn run_device(
         let Some(lost) = lost else {
             continue;
         };
-        log::warn!("扬声器 {} 断开：{lost}", device_name(&device));
+        log::warn!("扬声器断开：{lost}");
         if target.is_none() {
             if let Some(c) = chosen.as_deref()
                 && find_device(Some(c)).is_some_and(|(_, fell_back)| !fell_back)

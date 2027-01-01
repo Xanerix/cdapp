@@ -43,6 +43,22 @@ fn snapshot_logs(logger: &CaptureLogger) -> Vec<(log::Level, String, String)> {
 }
 
 #[test]
+fn panic_location_keeps_the_source_module_without_the_build_directory() {
+    assert_eq!(
+        source_file(
+            r"C:\Users\Some One\.cargo\registry\src\index\rustls-0.23.45\src\crypto\mod.rs"
+        ),
+        "rustls-0.23.45/src/crypto/mod.rs"
+    );
+    assert_eq!(
+        source_file("/home/alice/app/src/voice/run.rs"),
+        "src/voice/run.rs"
+    );
+    assert_eq!(source_file("src/kook/api.rs"), "src/kook/api.rs");
+    assert_eq!(source_file("/Users/bob/build/output.rs"), "output.rs");
+}
+
+#[test]
 fn redact_url_strips_queries_fragments_and_userinfo() {
     assert_eq!(
         redact_url("https://www.kookapp.cn/api/v3/user/qr-code-info?content=secret-code#frag"),
@@ -60,6 +76,47 @@ fn redact_url_strips_queries_fragments_and_userinfo() {
         redact_url("/client/v1/person/v1/personDetail?uid=123&phone=13800138000"),
         "/client/v1/person/v1/personDetail"
     );
+}
+
+#[test]
+fn slow_http_distinguishes_headers_from_body_and_masks_route_ids() {
+    let logger = ensure_logger();
+    let url = "https://example.invalid/api/v2/invites/private-code?hint=sensitive";
+    log_slow_response("test-kook", "GET", url, 200, 250, 2_999);
+    log_slow_response("test-kook", "GET", url, 200, 250, 3_100);
+    let records: Vec<_> = snapshot_logs(logger)
+        .into_iter()
+        .filter(|(_, _, text)| text.contains("service=test-kook "))
+        .collect();
+    assert_eq!(records.len(), 1);
+    let text = &records[0].2;
+    assert!(text.contains("/api/v2/invites/:id"));
+    assert!(text.contains("250ms"));
+    assert!(text.contains("2850ms"));
+    assert!(!text.contains("private-code"));
+    assert!(!text.contains("sensitive"));
+    for path in [
+        "/api/v2/messages/0/msg-id",
+        "/api/v2/channels/token/user-id",
+        "/api/v2/guilds/users-v2/guild-id",
+        "/api/v2/users/user-id",
+    ] {
+        assert!(redact_url(path).ends_with("/:id"));
+    }
+}
+
+#[test]
+fn broken_config_records_only_section_location_and_category() {
+    let logger = ensure_logger();
+    let parsed = crate::storage::parse_config::<u32>("测试配置", br#""hidden-value""#);
+    assert!(parsed.is_none());
+    let records = snapshot_logs(logger);
+    assert!(records.iter().any(|(level, _, text)| {
+        *level == log::Level::Warn
+            && text.contains("解析测试配置失败")
+            && text.contains("行=1")
+            && !text.contains("hidden-value")
+    }));
 }
 
 #[test]
@@ -86,6 +143,67 @@ fn sanitize_text_redacts_secrets_paths_phones_and_newlines() {
     );
     assert!(cleaned.contains("[REDACTED]"), "{cleaned}");
     assert!(cleaned.contains("[USER_HOME]"), "{cleaned}");
+}
+
+#[test]
+fn sanitizer_masks_all_cookie_fields_and_queries_after_brackets() {
+    let raw = "Cookie: a=first; b=second\r\nSet-Cookie: c=third; HttpOnly\nhttps://[::1]:443/file(2)?value=fourth";
+    let clean = sanitize_text(raw);
+    for field in ["first", "second", "third", "fourth"] {
+        assert!(!clean.contains(field), "{clean}");
+    }
+    assert!(clean.contains("https://[::1]/file(2)"));
+    assert_eq!(sanitize_text(&clean), clean);
+}
+
+#[test]
+fn sanitizer_handles_json_multiline_and_repeated_passes() {
+    let raw = concat!(
+        r#"{"rtcToken":"rtc-data","password":"a b\"c","mobile":"13800000000"} "#,
+        r"C:\Users\Some One\AppData wasapi:{0.0.1.00000000}.{a1b2-c3d4} ",
+        "Authorization: Basic abcdef12345\u{2028}状态=失败 ",
+        "https://person:bad-password@invalid:port/login?q=secret"
+    );
+    let clean = sanitize_text(raw);
+    for hidden in [
+        "rtc-data",
+        "a b",
+        "13800000000",
+        "Some",
+        "One",
+        "a1b2",
+        "abcdef",
+        "bad-password",
+        "person",
+        "q=secret",
+        "\u{2028}",
+    ] {
+        assert!(!clean.contains(hidden), "{clean}");
+    }
+    assert!(clean.contains("状态=失败"));
+    assert_eq!(clean, sanitize_text(&clean));
+}
+
+#[test]
+fn operation_marks_pending_stage_only_once_and_correlates_failure() {
+    let logger = ensure_logger();
+    let mut op = Operation::start("测试流程", "读取配置");
+    let prefix = op.to_string();
+    op.step("等待连接");
+    op.step("等待连接");
+    let failed = op.complete::<()>(Err(AppError::Other("测试超时".into())));
+    assert!(failed.is_err());
+    let logs: Vec<_> = snapshot_logs(logger)
+        .into_iter()
+        .filter(|(_, _, text)| text.starts_with(&format!("{prefix} ")))
+        .collect();
+    assert_eq!(logs.len(), 3);
+    assert!(logs[0].2.contains("开始读取配置"));
+    assert!(logs[1].2.contains("→ 等待连接"));
+    assert!(logs[2].2.contains("等待连接失败"));
+    assert!(logs[2].2.contains("测试超时"));
+    assert_eq!(logs[2].0, log::Level::Warn);
+    assert_ne!(Operation::start("测试流程", "读取配置").to_string(), prefix);
 }
 
 #[test]
@@ -133,6 +251,29 @@ async fn spawn_mock_http_server(
         }
     });
     (addr, handle)
+}
+
+#[tokio::test]
+async fn failed_sound_request_has_a_single_status_and_no_query_or_repeated_url() {
+    let logger = ensure_logger();
+    let (addr, server) = spawn_mock_http_server(&[("404 Not Found", "")]).await;
+    let base = format!("http://{addr}");
+    let api = crate::kook::api::Api::with_base_url_for_test(base.clone(), None).unwrap();
+    let result = api
+        .get_bytes(&format!("{base}/missing-sound?ticket=private"))
+        .await;
+    assert!(matches!(result, Err(AppError::Http(_))));
+    server.await.unwrap();
+    let lines: Vec<_> = snapshot_logs(logger)
+        .into_iter()
+        .filter(|(_, _, msg)| msg.contains(&base) && msg.contains("missing-sound"))
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].0, log::Level::Warn);
+    let message = &lines[0].2;
+    assert!(message.contains("service=kook-sound") && message.contains("status=404"));
+    assert_eq!(message.matches("missing-sound").count(), 1);
+    assert!(!message.contains("private"));
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "../lib/api/events";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errorText, type ThemeMode, type ThemeSnapshot } from "../lib/api";
 import { applyBackdrop, hasBackdrop, watchReducedTransparency } from "../lib/platform";

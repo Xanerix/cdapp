@@ -63,7 +63,7 @@ pub struct ActivityStoreData {
 impl ActivityStoreData {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Self {
-        let Ok(val) = serde_json::from_slice::<Value>(bytes) else {
+        let Some(val) = crate::storage::parse_config::<Value>(FILE, bytes) else {
             return Self::default();
         };
         let prefs = parse_prefs_value(&val);

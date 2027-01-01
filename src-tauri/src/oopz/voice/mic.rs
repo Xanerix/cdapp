@@ -66,11 +66,6 @@ pub(super) async fn drive_mic_actions<H: MicHooks>(
                     first_err = Some(e.clone());
                 }
                 let next = mic_ctl.on_producer(pause, res);
-                log::info!(
-                    "OOPZ MicCtl::on_producer pause={pause} server_disabled={server_disabled} muted={} running={} next={next:?}",
-                    mic_ctl.muted(),
-                    mic_ctl.running()
-                );
                 queue.extend(next);
             }
             MicAction::Report(status, message) => {
@@ -123,14 +118,6 @@ impl MicHooks for WinMicHooks<'_> {
         *self.cap_epoch += 1;
         *self.mic_device = None;
         let p = prefs_get(self.prefs);
-        log::info!(
-            "OOPZ 启动麦克风采集 epoch={} source={:?} denoise={}({:?}) gain={}",
-            *self.cap_epoch,
-            p.source,
-            p.denoise.on(),
-            p.denoise.mode(),
-            p.gain.percent()
-        );
         *self.capture = Some(Capture::start(
             p.source,
             p.gain,
@@ -144,20 +131,15 @@ impl MicHooks for WinMicHooks<'_> {
 
     async fn stop_capture(&mut self) {
         if let Some(c) = self.capture.take() {
-            let dropped = c.stop().await;
-            log::info!(
-                "OOPZ 停止麦克风采集 epoch={} dropped={dropped}",
-                *self.cap_epoch
-            );
+            c.stop().await;
         }
         *self.mic_device = None;
     }
 
     fn set_mic_mute(&mut self, muted: bool) -> Result<(), String> {
         let res = self.voice.set_mic_mute(muted).map_err(|e| e.to_string());
-        match &res {
-            Ok(()) => log::info!("OOPZ Agora set_mic_mute({muted}) 成功"),
-            Err(e) => log::warn!("OOPZ Agora set_mic_mute({muted}) 失败：{e}"),
+        if let Err(e) = &res {
+            log::warn!("OOPZ Agora set_mic_mute({muted}) 失败：{e}");
         }
         res
     }
@@ -169,9 +151,6 @@ impl MicHooks for WinMicHooks<'_> {
         } else {
             (self.mic_device.clone(), message)
         };
-        log::info!(
-            "OOPZ 麦克风状态事件 status={status:?} muted={muted} device={device:?} message={msg:?}"
-        );
         (self.sink)(VoiceEvent::Mic {
             status,
             muted,

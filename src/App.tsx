@@ -1,7 +1,7 @@
 import { Match, Show, Switch, createEffect, on, onCleanup, onMount, untrack } from "solid-js";
 import CircleArrowUp from "lucide-solid/icons/circle-arrow-up";
 import { DM_VIEW, ui } from "./stores/ui";
-import { boot, cancelPassword, diag, pwPrompt, readCurrent, refreshAccess, session, setSession, skipRestore } from "./stores/session";
+import { boot, cancelPassword, pwPrompt, readCurrent, refreshAccess, session, setSession, skipRestore } from "./stores/session";
 import GuildBar from "./components/layout/GuildBar";
 import ChannelSidebar from "./components/layout/ChannelSidebar";
 import ChatPane from "./components/layout/ChatPane";
@@ -66,9 +66,8 @@ export default function App() {
   const unwatch = watchWindow();
   onCleanup(() => void unwatch.then((f) => f(), () => {}));
   onCleanup(installHotkeyGuard());
-  const back = (e?: Event) => {
+  const back = () => {
     void checkPtt();
-    if (e?.type === "visibilitychange") diag(`窗口${document.hidden ? "隐藏" : "可见"}`);
     readCurrent();
     if (session.phase === "ready" && ui.view && session.access[ui.view]) void refreshAccess(ui.view);
   };

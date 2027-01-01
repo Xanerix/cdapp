@@ -46,12 +46,9 @@ pub(crate) fn spawn<F>(
     tauri::async_runtime::spawn(run(api, cache, stop, wake, emit));
 }
 
-type WsStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 enum ConnectStep {
     Ready {
-        ws: Box<WsStream>,
+        ws: Box<crate::websocket::Socket>,
         uid: String,
         session_id: String,
     },
@@ -60,6 +57,7 @@ enum ConnectStep {
 }
 
 async fn fail_retry<F>(
+    op: &crate::diag::Operation,
     reason: String,
     attempt: &mut u32,
     stop: &mut watch::Receiver<bool>,
@@ -71,12 +69,12 @@ where
 {
     *attempt += 1;
     let wait = backoff(*attempt);
-    log::warn!(
-        "OOPZ 网关连接失败：{}；{}ms 后重试（attempt={}）",
+    op.fail(&format_args!(
+        "{}，{}ms 后进行第 {} 次重试",
         crate::diag::sanitize_text(&reason),
         wait.as_millis(),
         *attempt
-    );
+    ));
     emit(GatewayEvent::Disconnected {
         reason,
         retry_in: wait,
@@ -106,7 +104,14 @@ where
     };
     let device_id = api.device_id().to_owned();
     let url = build_ws_url(&signature, &device_id, reconnect_flag);
-    let clean_url = crate::diag::redact_url(&url);
+    let mut op = crate::diag::Operation::start(
+        "OOPZ 网关",
+        if reconnect_flag == 0 {
+            "WebSocket 握手"
+        } else {
+            "重连握手"
+        },
+    );
     let mut req = match url.into_client_request() {
         Ok(r) => r,
         Err(e) => {
@@ -120,26 +125,22 @@ where
     };
     req.headers_mut()
         .insert("Origin", HeaderValue::from_static("https://web.oopz.cn"));
-    log::info!(
-        "连接 OOPZ 网关 {clean_url} reconnect={reconnect_flag} attempt={}",
-        *attempt
-    );
-    let started = Instant::now();
     let connect = tokio::select! {
-        r = timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req)) => r,
+        r = timeout(CONNECT_TIMEOUT, crate::websocket::connect(req)) => r,
         () = wait_stop(stop) => return ConnectStep::Stop,
     };
-    let (mut ws, resp) = match connect {
-        Ok(Ok(pair)) => pair,
+    let mut ws = match connect {
+        Ok(Ok(ws)) => ws,
         Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp)))
             if matches!(resp.status().as_u16(), 401 | 403) =>
         {
-            log::warn!("OOPZ 网关握手鉴权拒绝 HTTP {}", resp.status().as_u16());
+            op.fail(&format_args!("鉴权拒绝 HTTP {}", resp.status().as_u16()));
             emit(GatewayEvent::Expired("会话已失效".into()));
             return ConnectStep::Stop;
         }
         Ok(Err(e)) => {
             return fail_retry(
+                &op,
                 crate::diag::sanitize_text(&e.to_string()),
                 attempt,
                 stop,
@@ -148,43 +149,43 @@ where
             )
             .await;
         }
-        Err(_) => return fail_retry("网关连接超时".into(), attempt, stop, wake, emit).await,
+        Err(_) => return fail_retry(&op, "网关连接超时".into(), attempt, stop, wake, emit).await,
     };
-    log::info!(
-        "OOPZ 网关握手完成 {}，耗时 {}ms",
-        resp.status(),
-        started.elapsed().as_millis()
-    );
+    op.step("发送登录帧");
     let login_msg = match encode_frame(
         253,
         &login_body(&uid, &device_id, &signature, reconnect_flag),
     ) {
         Ok(m) => m,
         Err(e) => {
-            log::warn!("OOPZ 网关登录帧编码失败：{e}");
+            op.fail(&e);
             emit(GatewayEvent::Expired(e.to_string()));
             return ConnectStep::Stop;
         }
     };
     if ws.send(Message::text(login_msg)).await.is_err() {
-        return fail_retry("发送网关登录失败".into(), attempt, stop, wake, emit).await;
+        return fail_retry(&op, "发送网关登录失败".into(), attempt, stop, wake, emit).await;
     }
+    op.step("等待登录确认");
     let hello = tokio::select! {
         r = wait_hello(&mut ws) => r,
         () = wait_stop(stop) => return ConnectStep::Stop,
     };
     match hello {
-        Ok(session_id) => ConnectStep::Ready {
-            ws: Box::new(ws),
-            uid,
-            session_id,
-        },
+        Ok(session_id) => {
+            op.finish("开始接收事件");
+            ConnectStep::Ready {
+                ws: Box::new(ws),
+                uid,
+                session_id,
+            }
+        }
         Err(HelloErr::Unauthorized(msg)) => {
-            log::warn!("OOPZ 网关登录被拒绝：{}", crate::diag::sanitize_text(&msg));
+            op.fail(&crate::diag::sanitize_text(&msg));
             emit(GatewayEvent::Expired(msg));
             ConnectStep::Stop
         }
-        Err(HelloErr::Retry(reason)) => fail_retry(reason, attempt, stop, wake, emit).await,
+        Err(HelloErr::Retry(reason)) => fail_retry(&op, reason, attempt, stop, wake, emit).await,
     }
 }
 
@@ -227,7 +228,6 @@ async fn run<F>(
         } else {
             ReadyKind::Rebuilt
         };
-        log::info!("OOPZ 网关已就绪 server_id={session_id} kind={kind:?}");
         emit(GatewayEvent::Ready { session_id, kind });
 
         let (sub_tx, sub_rx) = mpsc::unbounded_channel();

@@ -1,10 +1,15 @@
-import { beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, mock, test } from "bun:test";
 
 type LogCall = { cmd: string; args: { level: string; message: string } };
 const calls: LogCall[] = [];
 let failNextIpc: unknown = null;
+let held: Promise<void> | null = null;
 
 function installMocks() {
+  mock.module("@tauri-apps/api/event", () => ({
+    listen: async () => { throw new Error("event unavailable token=hidden"); },
+    emit: async () => {},
+  }));
   mock.module("@tauri-apps/api/core", () => ({
     invoke: (cmd: string, args: any) => {
       if (cmd === "client_log") {
@@ -16,7 +21,7 @@ function installMocks() {
         failNextIpc = null;
         return Promise.reject(err);
       }
-      return Promise.resolve(null);
+      return held ?? Promise.resolve(null);
     },
     Channel: class {},
   }));
@@ -26,6 +31,7 @@ installMocks();
 
 const diagMod = await import("../diag");
 const invokeMod = await import("../api/invoke");
+const eventsMod = await import("../api/events");
 const convertMod = await import("../../stores/session/convert");
 const userCardViewMod = await import("../../stores/userCardView");
 const decoderMod = await import("../screenDecoder");
@@ -35,7 +41,81 @@ beforeAll(() => installMocks());
 beforeEach(() => {
   calls.length = 0;
   failNextIpc = null;
+  held = null;
   diagMod.resetDiagDedup();
+});
+
+test("订阅失败定位具体事件并保留原始拒绝，重复故障不刷屏", async () => {
+  for (const event of ["voice://event", "voice://event", "gateway://status"]) {
+    await expect(eventsMod.listen(event, () => {})).rejects.toThrow("event unavailable");
+  }
+  expect(calls).toHaveLength(2);
+  expect(calls[0]!.args.message).toContain("voice://event");
+  expect(calls[1]!.args.message).toContain("gateway://status");
+  expect(JSON.stringify(calls)).not.toContain("hidden");
+});
+
+test("慢命令只报告一次等待并关联完成，快速命令没有延时日志，参数永不入日志", async () => {
+  jest.useFakeTimers();
+  try {
+    await invokeMod.invoke("messages");
+    let finish!: () => void;
+    held = new Promise<void>((resolve) => { finish = resolve; });
+    const pending = invokeMod.invokeOopz("send_message", { content: "聊天内容", token: "不应打印" });
+    const parallel = invokeMod.invokeOopz("send_message");
+    jest.advanceTimersByTime(4_999);
+    expect(calls).toHaveLength(0);
+    jest.advanceTimersByTime(15_000);
+    expect(calls).toHaveLength(1);
+    const label = calls[0]!.args.message.match(/oopz\/send_message#\d+/)?.[0];
+    expect(label).toBeDefined();
+    finish();
+    await Promise.all([pending, parallel]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.args.message).toContain(label!);
+    expect(calls[1]!.args.message).toContain("完成");
+    expect(JSON.stringify(calls)).not.toMatch(/聊天内容|不应打印/);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("命令参数解析失败只记命令和错误种类，不转发回显的参数", async () => {
+  failNextIpc = "invalid args for command send_message: invalid type: string 私密内容";
+  await expect(invokeMod.invoke("send_message", { content: "私密内容" })).rejects.toBeDefined();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.args.message).toContain("命令参数格式不匹配");
+  expect(calls[0]!.args.message).not.toContain("私密内容");
+});
+
+test("直接调用的本地故障保留命令与原因，重复、取消和参数保持静默", async () => {
+  for (const message of ["磁盘写入失败", "磁盘写入失败", "已取消"]) {
+    failNextIpc = { kind: "local", message };
+    await expect(invokeMod.rawInvoke("set_rail_order", { scope: "隐私参数" })).rejects.toBeDefined();
+  }
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.args.message).toContain("set_rail_order");
+  expect(calls[0]!.args.message).toContain("磁盘写入失败");
+  expect(calls[0]!.args.message).not.toContain("隐私参数");
+});
+
+test("多次脱敏不会泄露带空格的密码、设备标识与 JSON 字段", () => {
+  const raw = String.raw`{"accessToken":"a-b","password":"a b c","phone":"13800138000"} C:\Users\Some One\AppData wasapi:{0.0.1.00000000}.{a1b2-c3d4}` + " 状态=失败";
+  const safe = diagMod.scrubLogText(raw);
+  expect(safe).not.toMatch(/a-b|a b c|13800138000|Some|One|a1b2/);
+  expect(safe).toContain("状态=失败");
+  expect(diagMod.scrubLogText(safe)).toBe(safe);
+  expect(diagMod.scrubLogText("https://a.cn/api/v2/invites/secret-content")).toBe("https://a.cn/api/v2/invites/:id");
+  diagMod.logError("未知错误", { body: "不应记录的原始内容" });
+  expect(calls[0]!.args.message).not.toContain("原始内容");
+});
+
+test("请求头的所有 Cookie、IPv6 地址和带括号路径后的查询参数均脱敏", () => {
+  const dirty = "Cookie: a=first; b=second\r\nSet-Cookie: c=third; HttpOnly\nhttps://[::1]:443/file(2)?value=fourth";
+  const safe = diagMod.scrubLogText(dirty);
+  expect(safe).not.toMatch(/first|second|third|fourth/);
+  expect(safe).toContain("https://[::1]/file(2)");
+  expect(diagMod.scrubLogText(safe)).toBe(safe);
 });
 
 test("scrubLogText 剥离查询参数并脱敏凭据、路径、手机号与控制字符", () => {
@@ -67,7 +147,7 @@ test("logUiAnomaly 在时间窗内去重并在过期后恢复记录", () => {
   expect(calls.length).toBe(1);
   expect(calls[0]!.args).toEqual({
     level: "warn",
-    message: "界面预期异常 [k1] 首次异常",
+    message: "[k1] 首次异常",
   });
   expect(diagMod.logUiAnomaly("k1", "窗口后异常", "warn", 32_000)).toBe(true);
   expect(calls.length).toBe(2);
@@ -166,23 +246,34 @@ test("installGlobalErrorLogger 捕获未处理脚本错误、本地资源失败�
     listeners.get("error")!({
       target: { tagName: "IMG", src: "http://localhost:1420/missing-icon.svg" },
     });
-    listeners.get("unhandledrejection")!({
-      reason: new Error("异步状态断裂"),
-    });
+    const failure = new Error("异步状态断裂");
+    failure.stack = [
+      "Error: 异步状态断裂",
+      "    at thirdParty (https://other.invalid/secret.ts:1:2)",
+      "    at refresh (http://localhost:1420/src/stores/session/history.ts?token=hidden:91:12)",
+    ].join("\n");
+    listeners.get("unhandledrejection")!({ reason: failure });
+    for (let i = 0; i < 3; i++) {
+      listeners.get("error")!({ message: "ResizeObserver loop completed with undelivered notifications." });
+    }
     off();
 
     expect(calls.map((c) => c.args)).toEqual([
       {
         level: "error",
-        message: "界面预期异常 [uncaught:Cannot read properties of null (App.tsx:42:9)] 未捕获脚本异常：Cannot read properties of null (App.tsx:42:9)",
+        message: "[uncaught] 未捕获脚本异常：Cannot read properties of null (App.tsx:42:9)",
       },
       {
         level: "warn",
-        message: "界面预期异常 [asset:/missing-icon.svg] 本地界面资源加载失败 tag=img path=/missing-icon.svg",
+        message: "[asset] 本地界面资源加载失败 tag=img path=/missing-icon.svg",
       },
       {
         level: "error",
-        message: "界面预期异常 [unhandledrejection:异步状态断裂] 未处理的异步异常：异步状态断裂",
+        message: "[unhandledrejection] 未处理的异步异常：异步状态断裂 (history.ts:91:12)",
+      },
+      {
+        level: "warn",
+        message: "[resize-observer] ResizeObserver 未能在本轮完成全部尺寸通知",
       },
     ]);
   } finally {
@@ -191,7 +282,7 @@ test("installGlobalErrorLogger 捕获未处理脚本错误、本地资源失败�
   }
 });
 
-test("invoke 仅记录非业务结构化的通道异常且界面几何与载荷异常均被兜底记录", async () => {
+test("命令通道、界面几何与载荷异常均有记录，普通业务拒绝保持安静", async () => {
   failNextIpc = JSON.stringify({ kind: "rejected", message: "数量超过限制" });
   await expect(invokeMod.invoke("kook_invite_create")).rejects.toBeDefined();
   expect(calls.length).toBe(0);

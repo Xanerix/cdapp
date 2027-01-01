@@ -1,4 +1,6 @@
 pub(crate) mod env;
+mod operation;
+pub(crate) use operation::Operation;
 #[cfg(test)]
 mod tests;
 
@@ -10,30 +12,70 @@ use crate::error::AppError;
 
 const MAX_LOG_CHARS: usize = 800;
 
+fn source_file(file: &str) -> String {
+    let path = file.replace('\\', "/");
+    if let Some((prefix, relative)) = path.rsplit_once("/src/") {
+        if prefix.contains("/registry/src/")
+            && let Some((_, package)) = prefix.rsplit_once('/')
+        {
+            return format!("{package}/src/{relative}");
+        }
+        return format!("src/{relative}");
+    }
+    if path.starts_with("src/") {
+        return path;
+    }
+    path.rsplit('/').next().unwrap_or_default().to_owned()
+}
+
+pub(crate) fn install_panic_log() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(site) = info.location() {
+            log::error!(
+                "Rust panic，位置={}:{}:{}",
+                source_file(site.file()),
+                site.line(),
+                site.column()
+            );
+        } else {
+            log::error!("Rust panic，缺少源码位置");
+        }
+        previous(info);
+    }));
+}
+
 struct RedactRules {
     url: Regex,
+    route_id: Regex,
+    cookie_header: Regex,
     kv_secret: Regex,
     bearer: Regex,
     win_home: Regex,
     unix_home: Regex,
-    phone_kv: Regex,
+    wasapi: Regex,
 }
 
 static RULES: OnceLock<RedactRules> = OnceLock::new();
 
 fn rules() -> &'static RedactRules {
     RULES.get_or_init(|| RedactRules {
-        url: Regex::new(r#"(?i)(?:https?|wss?)://[^\s"'<>)\]]+"#).expect("valid url regex"),
+        url: Regex::new(r#"(?i)(?:https?|wss?)://[^\s"'<>]+"#).expect("valid url regex"),
+        route_id: Regex::new(
+            r"(?i)(/api/v2/(?:user-chats/message|channel-roles(?:/sync)?|channels(?:/token)?|messages(?:/0)?|invites|guilds/users-v2|games(?:/activity)?|guild-mutes|users))/[^/?#]+$",
+        ).expect("valid route regex"),
+        cookie_header: Regex::new(r"(?i)\b(set-cookie|cookie)[ \t]*:[^\r\n\u{2028}\u{2029}]*")
+            .expect("valid cookie header regex"),
         kv_secret: Regex::new(
-            r#"(?i)\b(authorization|token|access_token|refresh_token|signature|oopz-signature|oopz-sign|oopz-device-id|device_id|deviceid|suppliersign|signedurl|password|passwd|secret|ticket|randstr)\b(\s*[:=]\s*["']?)([^\s"',;}\]]+)"#,
+            r#"(?i)\b(authorization|(?:access|refresh|rtc|auth)?[_-]?token|signature|oopz-signature|oopz-sign|oopz-device-id|device[_-]?id|session[_-]?id|suppliersign|signedurl|password|passwd|secret|ticket|randstr|phone|mobile|cookie|set-cookie)\b(["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|(?:bearer |bot |basic )?(?:\[REDACTED\]|[^\s"',;}\]]+))"#,
         )
         .expect("valid kv regex"),
-        bearer: Regex::new(r"(?i)\b(bearer|bot)\s+[A-Za-z0-9._~+/=-]{6,}")
+        bearer: Regex::new(r"(?i)\b(bearer|bot|basic)\s+[A-Za-z0-9._~+/=-]{6,}")
             .expect("valid bearer regex"),
-        win_home: Regex::new(r#"(?i)[a-z]:\\users\\[^\\\s"')]+"#).expect("valid win_home regex"),
-        unix_home: Regex::new(r#"/(?:Users|home)/[^/\s"')]+"#).expect("valid unix_home regex"),
-        phone_kv: Regex::new(r#"(?i)\b(phone|mobile)\b(\s*[:=]\s*["']?)\+?[0-9-]{6,20}"#)
-            .expect("valid phone regex"),
+        win_home: Regex::new(r#"(?i)[a-z]:[\\/]+users[\\/]+[^\\/"')]+"#).expect("valid win_home regex"),
+        unix_home: Regex::new(r#"/(?:Users|home)/[^/"')]+"#).expect("valid unix_home regex"),
+        wasapi: Regex::new(r"(?i)(?:wasapi:)?\{[0-9.]+\}\.\{[a-f0-9-]+\}")
+            .expect("valid wasapi regex"),
     })
 }
 
@@ -60,21 +102,34 @@ pub(crate) fn redact_url(raw: &str) -> String {
         if parsed.password().is_some() {
             let _ = parsed.set_password(None);
         }
-        return parsed.into();
+        return rules()
+            .route_id
+            .replace(parsed.as_str(), "$1/:id")
+            .into_owned();
     }
-    trimmed
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(trimmed)
-        .to_owned()
+    let path = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    if let Some((scheme, rest)) = path.split_once("://")
+        && let Some((_, host)) = rest.rsplit_once('@')
+    {
+        return format!("{scheme}://{host}");
+    }
+    rules().route_id.replace(path, "$1/:id").into_owned()
 }
 
 pub(crate) fn sanitize_text(raw: &str) -> String {
-    let single_line: String = raw
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
     let r = rules();
+    let single_line: String = r
+        .cookie_header
+        .replace_all(raw, "$1=[REDACTED]")
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
     let step1 = r
         .url
         .replace_all(&single_line, |caps: &regex::Captures<'_>| {
@@ -84,7 +139,7 @@ pub(crate) fn sanitize_text(raw: &str) -> String {
     let step3 = r.kv_secret.replace_all(&step2, "$1$2[REDACTED]");
     let step4 = r.win_home.replace_all(&step3, r"[USER_HOME]");
     let step5 = r.unix_home.replace_all(&step4, "[USER_HOME]");
-    let step6 = r.phone_kv.replace_all(&step5, "$1$2[REDACTED]");
+    let step6 = r.wasapi.replace_all(&step5, "[DEVICE]");
     truncate_chars(step6.trim(), MAX_LOG_CHARS)
 }
 
@@ -100,6 +155,20 @@ fn truncate_chars(s: &str, limit: usize) -> String {
             break;
         }
         out.push(ch);
+    }
+    out
+}
+
+pub(crate) fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut current = err.source();
+    while let Some(cause) = current {
+        let part = cause.to_string();
+        if !part.is_empty() && !out.ends_with(&part) {
+            out.push_str(" -> ");
+            out.push_str(&part);
+        }
+        current = cause.source();
     }
     out
 }
@@ -136,8 +205,25 @@ pub(crate) fn log_http_transport_err(
         redact_url(url),
         reqwest_error_tag(err),
         elapsed_ms,
-        sanitize_text(&err.to_string())
+        sanitize_text(&format_error_chain(err))
     );
+}
+
+pub(crate) fn log_slow_response(
+    service: &str,
+    method: &str,
+    url: &str,
+    status: u16,
+    headers_ms: u128,
+    total_ms: u128,
+) {
+    if total_ms >= 3_000 {
+        log::warn!(
+            "HTTP 慢响应 service={service} {method} {} status={status}，等待响应头 {headers_ms}ms，读取并解析 {}ms，共 {total_ms}ms",
+            redact_url(url),
+            total_ms.saturating_sub(headers_ms)
+        );
+    }
 }
 
 pub(crate) fn log_http_anomaly(
@@ -213,7 +299,13 @@ pub(crate) async fn execute_logged(
     req: reqwest::RequestBuilder,
 ) -> crate::error::AppResult<(reqwest::Response, String, String, std::time::Instant)> {
     let (client, built) = req.build_split();
-    let built = built?;
+    let built = built.inspect_err(|e| {
+        log::warn!(
+            "HTTP 构造请求失败 service={service} kind={} err={}",
+            reqwest_error_tag(e),
+            format_error_chain(e)
+        );
+    })?;
     let method = built.method().as_str().to_owned();
     let url = redact_url(built.url().as_str());
     let started = std::time::Instant::now();
@@ -253,7 +345,12 @@ pub(crate) fn format_app_error(err: &AppError) -> String {
         AppError::RateLimited => "kind=rate_limited".to_owned(),
         AppError::Format(m) => format!("kind=format msg={m}"),
         AppError::Json(e) => format!("kind=json msg={e}"),
-        AppError::Http(e) => format!("kind={} msg={e}", reqwest_error_tag(e)),
+        AppError::Http(e) if e.is_status() => "kind=status".to_owned(),
+        AppError::Http(e) => format!(
+            "kind={} msg={}",
+            reqwest_error_tag(e),
+            format_error_chain(e)
+        ),
         other => format!("kind={:?} msg={other}", other.kind()),
     }
 }

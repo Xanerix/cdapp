@@ -17,43 +17,40 @@ function isPipWindow(): boolean {
 }
 
 export function scrubLogText(raw: string): string {
-  const single = raw.replace(/[\x00-\x1f\x7f]+/g, " ");
-  const noUrlQuery = single.replace(/(?:https?|wss?):\/\/[^\s"'<>)\]]+/gi, (u) => {
+  const single = raw
+    .replace(/\b(set-cookie|cookie)[ \t]*:[^\r\n\u2028\u2029]*/gi, "$1=[REDACTED]")
+    .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " ");
+  const noUrlQuery = single.replace(/(?:https?|wss?):\/\/[^\s"'<>]+/gi, (u) => {
     try {
       const parsed = new URL(u);
       parsed.search = "";
       parsed.hash = "";
       parsed.username = "";
       parsed.password = "";
-      return parsed.toString();
+      return parsed.toString().replace(/(\/api\/v2\/(?:user-chats\/message|channel-roles(?:\/sync)?|channels(?:\/token)?|messages(?:\/0)?|invites|guilds\/users-v2|games(?:\/activity)?|guild-mutes|users))\/[^/]+$/i, "$1/:id");
     } catch {
-      return u.split(/[?#]/)[0] ?? u;
+      return (u.split(/[?#]/)[0] ?? "").replace(/^(.*?:\/\/).*@/, "$1");
     }
   });
-  const noBearer = noUrlQuery.replace(/\b(bearer|bot)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 [REDACTED]");
+  const noBearer = noUrlQuery.replace(/\b(bearer|bot|basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 [REDACTED]");
   const noKv = noBearer.replace(
-    /\b(authorization|token|access_token|refresh_token|signature|oopz-signature|oopz-sign|oopz-device-id|device_id|deviceid|suppliersign|signedurl|password|passwd|secret|ticket|randstr)\b(\s*[:=]\s*["']?)(?!\[REDACTED\])([^\s"',;}\]]+)/gi,
+    /\b(authorization|(?:access|refresh|rtc|auth)?[_-]?token|signature|oopz-signature|oopz-sign|oopz-device-id|device[_-]?id|session[_-]?id|suppliersign|signedurl|password|passwd|secret|ticket|randstr|phone|mobile|cookie|set-cookie)\b(["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|(?:bearer |bot |basic )?(?:\[REDACTED\]|[^\s"',;}\]]+))/gi,
     "$1$2[REDACTED]",
   );
-  const noWinHome = noKv.replace(/[a-z]:\\users\\[^\\\s"')]+/gi, "[USER_HOME]");
-  const noUnixHome = noWinHome.replace(/\/(?:Users|home)\/[^/\s"')]+/g, "[USER_HOME]");
-  const noPhone = noUnixHome.replace(/\b(phone|mobile)\b(\s*[:=]\s*["']?)\+?[0-9-]{6,20}/gi, "$1$2[REDACTED]");
-  const trimmed = noPhone.trim();
+  const noWinHome = noKv.replace(/[a-z]:[\\/]+users[\\/]+[^\\/"')]+/gi, "[USER_HOME]");
+  const noUnixHome = noWinHome.replace(/\/(?:Users|home)\/[^/"')]+/g, "[USER_HOME]");
+  const trimmed = noUnixHome.replace(/(?:wasapi:)?\{[0-9.]+\}\.\{[a-f0-9-]+\}/gi, "[DEVICE]").trim();
   return trimmed.length > MAX_CHARS ? `${trimmed.slice(0, MAX_CHARS)}...` : trimmed;
 }
 
-function formatErr(err: unknown): string {
+export function formatErr(err: unknown): string {
   if (err === undefined || err === null) return "";
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message || err.name;
   if (typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
     return (err as { message: string }).message;
   }
-  try {
-    return JSON.stringify(err);
-  } catch {
-    return String(err);
-  }
+  return typeof err === "object" ? "缺少错误描述" : String(err);
 }
 
 export function emitClientLog(level: LogLevel, message: string) {
@@ -89,14 +86,24 @@ export function logUiAnomaly(
   level: "error" | "warn" | "debug" = "warn",
   nowMs = Date.now(),
 ): boolean {
-  const prev = seenAnomalies.get(key);
-  if (prev !== undefined && nowMs - prev < DEDUP_WINDOW_MS) return false;
-  if (!seenAnomalies.has(key) && seenAnomalies.size >= MAX_DEDUP_KEYS) {
+  return logOnce(key, `[${key}] ${message}`, level, nowMs);
+}
+
+export function logOnce(
+  key: string,
+  message: string,
+  level: "error" | "warn" | "debug" = "warn",
+  nowMs = Date.now(),
+): boolean {
+  const dedupKey = level === "error" ? `error:${key}\0${scrubLogText(message)}` : `${level}:${key}`;
+  const prev = seenAnomalies.get(dedupKey);
+  if (prev !== undefined && nowMs >= prev && nowMs - prev < DEDUP_WINDOW_MS) return false;
+  if (!seenAnomalies.has(dedupKey) && seenAnomalies.size >= MAX_DEDUP_KEYS) {
     const oldest = seenAnomalies.keys().next().value;
     if (oldest !== undefined) seenAnomalies.delete(oldest);
   }
-  seenAnomalies.set(key, nowMs);
-  emitClientLog(level, `界面预期异常 [${key}] ${message}`);
+  seenAnomalies.set(dedupKey, nowMs);
+  emitClientLog(level, message);
   return true;
 }
 
@@ -137,13 +144,29 @@ export function reportWebRuntimeEnv() {
   logInfo(summarizeWebRuntimeEnv());
 }
 
+function scriptLocation(error: unknown): string {
+  if (!(error instanceof Error) || typeof error.stack !== "string" || typeof location === "undefined") return "";
+  const prefix = location.origin + "/";
+  for (const line of error.stack.split("\n", 10)) {
+    const offset = line.indexOf(prefix);
+    if (offset < 0) continue;
+    const frame = line.slice(offset + prefix.length).match(/^(?:src|assets)\/(?:[\w.-]+\/)*([\w.-]+\.[jt]sx?)(?:[?#][^\s]*)?:(\d+):(\d+)\)?$/);
+    if (frame) return ` (${frame[1]}:${frame[2]}:${frame[3]})`;
+  }
+  return "";
+}
+
 export function installGlobalErrorLogger(target: Window = window): () => void {
   const onError = (ev: Event) => {
     const errEv = ev as ErrorEvent;
     if (typeof errEv.message === "string" && errEv.message) {
-      const file = errEv.filename ? (errEv.filename.split(/[\\/]/).pop() ?? "") : "";
-      const loc = file ? ` (${file}:${errEv.lineno ?? 0}:${errEv.colno ?? 0})` : "";
-      logUiAnomaly(`uncaught:${errEv.message.slice(0, 64)}${loc}`, `未捕获脚本异常：${errEv.message}${loc}`, "error");
+      if (errEv.message === "ResizeObserver loop completed with undelivered notifications." || errEv.message === "ResizeObserver loop limit exceeded") {
+        logUiAnomaly("resize-observer", "ResizeObserver 未能在本轮完成全部尺寸通知");
+        return;
+      }
+      const file = errEv.filename?.split(/[?#]/)[0]?.split(/[\\/]/).pop() ?? "";
+      const loc = file ? ` (${file}:${errEv.lineno ?? 0}:${errEv.colno ?? 0})` : scriptLocation(errEv.error);
+      logUiAnomaly("uncaught", `未捕获脚本异常：${errEv.message}${loc}`, "error");
       return;
     }
     const el = ev.target as { tagName?: string; src?: string; href?: string } | null;
@@ -153,7 +176,7 @@ export function installGlobalErrorLogger(target: Window = window): () => void {
       const parsed = new URL(rawUrl, typeof location !== "undefined" ? location.href : undefined);
       if (typeof location !== "undefined" && parsed.origin === location.origin) {
         logUiAnomaly(
-          `asset:${parsed.pathname}`,
+          "asset",
           `本地界面资源加载失败 tag=${(el?.tagName ?? "").toLowerCase()} path=${parsed.pathname}`,
           "warn",
         );
@@ -162,7 +185,7 @@ export function installGlobalErrorLogger(target: Window = window): () => void {
   };
   const onRejection = (ev: PromiseRejectionEvent) => {
     const msg = formatErr(ev.reason) || "未知原因";
-    logUiAnomaly(`unhandledrejection:${msg.slice(0, 64)}`, `未处理的异步异常：${msg}`, "error");
+    logUiAnomaly("unhandledrejection", `未处理的异步异常：${msg}${scriptLocation(ev.reason)}`, "error");
   };
   target.addEventListener("error", onError, true);
   target.addEventListener("unhandledrejection", onRejection);

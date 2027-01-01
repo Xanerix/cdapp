@@ -135,7 +135,10 @@ pub async fn share_start(
     voice: State<'_, VoiceState>,
     share: State<'_, ShareState>,
 ) -> AppResult<u64> {
-    push::start(params, app, &state, &voice, &share).await
+    let mut op = crate::diag::Operation::start("开播", "检查共享源和语音会话");
+    push::start(params, app, &state, &voice, &share, &mut op)
+        .await
+        .inspect_err(|e| op.fail(e))
 }
 
 #[cfg(windows)]
@@ -170,11 +173,13 @@ pub async fn watch_start(
     voice: State<'_, VoiceState>,
     watch: State<'_, WatchState>,
 ) -> AppResult<u64> {
+    let mut op = crate::diag::Operation::start("观看", "检查语音会话");
     let player = player.map(|id| id.channel_on(webview));
     watch::start(
-        channel_id, liver, volume, frames, player, app, &state, &voice, &watch,
+        channel_id, liver, volume, frames, player, app, &state, &voice, &watch, &mut op,
     )
     .await
+    .inspect_err(|e| op.fail(e))
 }
 
 #[cfg(windows)]

@@ -1,4 +1,4 @@
-import { logUiAnomaly, logWarn } from "./diag";
+import { formatErr, logUiAnomaly } from "./diag";
 
 export type ParsedFrame = { key: boolean; codec: number; width: number; height: number; ts: number; data: Uint8Array };
 
@@ -337,7 +337,7 @@ export class ScreenDecoder {
       vf = new VideoFrame(f.data, { format: "I420", codedWidth: width, codedHeight: height, timestamp: f.ts });
     } catch (e) {
       this.stats.errors++;
-      logWarn("屏幕共享画面无法显示", e);
+      logUiAnomaly("decoder-i420-frame", `创建 I420 画面失败 ${width}x${height}，${formatErr(e)}`);
       return;
     }
     this.enqueue(vf, false);
@@ -417,7 +417,7 @@ export class ScreenDecoder {
   }
 
   private fail(e: unknown) {
-    logWarn("屏幕共享解码失败", e);
+    logUiAnomaly("decoder-failed", `解码失败 ${this.codec} ${this.width}x${this.height}，已解码 ${this.stats.decoded} 帧，丢弃 ${this.stats.dropped} 帧，${formatErr(e)}`);
     this.stats.errors++;
     this.trim(0);
     try { this.decoder?.close(); } catch {}

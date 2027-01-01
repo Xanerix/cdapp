@@ -1,5 +1,5 @@
 import { createStore, produce, reconcile } from "solid-js/store";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "../lib/api/events";
 import { api, errorText, type HotkeyEntry } from "../lib/api";
 import { isMac } from "../lib/platform";
 

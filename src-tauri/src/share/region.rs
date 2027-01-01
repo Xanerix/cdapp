@@ -41,7 +41,7 @@ struct Settings {
 }
 
 fn parse(bytes: &[u8]) -> Option<Region> {
-    serde_json::from_slice::<Settings>(bytes).ok()?.region
+    storage::parse_config::<Settings>(FILE, bytes)?.region
 }
 
 pub(crate) fn load() -> Preference {

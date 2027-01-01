@@ -73,6 +73,7 @@ pub(super) async fn run(
     voice: VoiceEnded,
     mut rebuilt: Rebuilt,
     push: &mut Push,
+    op: &mut crate::diag::Operation,
 ) -> AppResult<()> {
     use futures_util::FutureExt;
     let mut voice = voice.fuse();
@@ -81,23 +82,25 @@ pub(super) async fn run(
         resumes.sync(&mut rebuilt);
         let r = super::super::start::until_stopped(
             &mut stop,
-            until_voice_ends(&mut voice, live(signaling, req, &mut control, sink, push)),
+            until_voice_ends(
+                &mut voice,
+                live(signaling, req, &mut control, sink, push, op),
+            ),
         )
         .await;
         let Err(e) = r else { return Ok(()) };
         if matches!(e, AppError::Cancelled) {
             return Ok(());
         }
+        op.fail(&e);
         tokio::select! {
             biased;
             _ = &mut stop => return Ok(()),
             () = stop_remote(signaling.as_ref(), req, push) => {}
         }
         let go = resumes
-            .recover(e, &mut rebuilt, &mut voice, &mut stop, |e, n| {
-                log::warn!(
-                    "语音重建期间屏幕共享中断：{e}；等待语音恢复后重新开播 {n}/{MAX_RESUMES}"
-                );
+            .recover(e, &mut rebuilt, &mut voice, &mut stop, |_, n| {
+                log::warn!("{op} 等待语音恢复后重新开播 {n}/{MAX_RESUMES}");
                 sink(ShareEvent::Viewers {
                     viewers: Vec::new(),
                     limit: None,
@@ -117,11 +120,14 @@ async fn live(
     control: &mut mpsc::UnboundedReceiver<Control>,
     sink: &Sink,
     push: &mut Push,
+    op: &mut crate::diag::Operation,
 ) -> AppResult<()> {
-    let (mut events, early) = begin(signaling.as_ref(), req, push).await?;
+    op.step("向平台申请开播");
+    let (mut events, early) = begin(signaling.as_ref(), req, push, op).await?;
     let (width, height) = push.size;
+    op.step("持续推流");
     log::info!(
-        "屏幕共享已发布：{width}x{height} {} 帧 {} kbps",
+        "{op} 屏幕共享已发布：{width}x{height} {} 帧 {} kbps",
         req.tier.frame_rate,
         fit::kbps(push.encoding.bitrate(push.hevc))
     );

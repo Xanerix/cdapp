@@ -376,7 +376,6 @@ export const api = {
   gatewayStart: (platform?: Platform) => invokePlatform<void>(platform, "gateway_start"),
   gatewayReconnect: (platform?: Platform) => invokePlatform<void>(platform, "gateway_reconnect"),
   gatewayStop: (platform?: Platform) => invokePlatform<void>(platform, "gateway_stop"),
-  clientLog: (level: "error" | "warn" | "info" | "debug", message: string) => rawInvoke<void>("client_log", { level, message }),
   voiceJoin: (
     channelId: string,
     request: number,

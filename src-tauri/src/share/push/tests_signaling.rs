@@ -226,7 +226,7 @@ async fn a_missing_join_callback_requires_confirmation_of_the_push_channel() {
     tx.send(Event::PeerJoined("42".into())).unwrap();
     tx.send(Event::Paused(true)).unwrap();
     let started = tokio::time::Instant::now();
-    let mut stage = "";
+    let mut stage = crate::diag::Operation::start("开播测试", "初始化");
     let mut queries = 0;
     let (size, paused, early) = wait_ready(
         &sample_request(),
@@ -269,7 +269,7 @@ async fn never_publish_without_both_a_join_and_a_frame() {
     ] {
         let (tx, mut rx) = mpsc::unbounded_channel();
         tx.send(event).unwrap();
-        let mut stage = "";
+        let mut stage = crate::diag::Operation::start("开播测试", "初始化");
         let result = super::super::start::startup(
             wait_ready(&sample_request(), vendor, &mut rx, &mut stage, || {
                 assert_eq!(vendor, Vendor::Agora);
@@ -280,7 +280,7 @@ async fn never_publish_without_both_a_join_and_a_frame() {
         )
         .await;
         assert_eq!(result.unwrap_err().to_string(), "屏幕共享启动超时");
-        assert_eq!(stage, expected);
+        assert_eq!(stage.stage(), expected);
     }
 }
 
@@ -293,7 +293,7 @@ async fn room_rejection_takes_precedence_over_the_state_check() {
     })
     .unwrap();
     tx.send(Event::RoomState(-10009)).unwrap();
-    let mut stage = "";
+    let mut stage = crate::diag::Operation::start("开播测试", "初始化");
     let err = wait_ready(
         &sample_request(),
         Vendor::Agora,

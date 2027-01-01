@@ -105,6 +105,21 @@ fn maps_events() {
 }
 
 #[test]
+fn capture_logs_keep_the_first_sample_rate_changes_long_gaps_and_recovery() {
+    use super::live::capture_level;
+    use log::Level::{Debug, Info};
+    let base = std::sync::atomic::AtomicI32::new(-1);
+    assert_eq!(capture_level(&base, 60, 20), Info);
+    assert_eq!(capture_level(&base, 59, 23), Debug);
+    assert_eq!(capture_level(&base, 50, 38), Info);
+    assert_eq!(capture_level(&base, 50, 100), Info);
+    assert_eq!(capture_level(&base, 50, 30), Info);
+    assert_eq!(capture_level(&base, 50, 29), Debug);
+    assert_eq!(capture_level(&base, 0, 25), Info);
+    assert_eq!(capture_level(&base, 0, 27), Debug);
+}
+
+#[test]
 fn maps_watch_events() {
     assert_eq!(watch_event(1, 0, 0, 0, 0), Some(WatchEvent::RoomState(0)));
     assert_eq!(watch_event(1, 0, 1, 0, 0), Some(WatchEvent::RoomState(0)));

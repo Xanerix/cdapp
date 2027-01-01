@@ -8,6 +8,7 @@ use super::{
     closed_outcome, deafen_prefs, headset_queue, health, json, lost, mpsc, mute_prefs, new_mixer,
     own_say, prefs_get, producer_queue, settle_lost,
 };
+use crate::diag::Operation;
 
 pub(super) async fn run(
     live: Live,
@@ -15,6 +16,7 @@ pub(super) async fn run(
     ctl: &mut mpsc::UnboundedReceiver<Ctl>,
     sink: &Sink,
     prefs: &Prefs,
+    join: &Operation,
 ) -> (Outcome, bool) {
     let (Some(signal), Some(uplink)) = (
         slots.signal.clone(),
@@ -52,6 +54,7 @@ pub(super) async fn run(
         failed_at: None,
     };
     let mut chans = Chans {
+        join,
         cap: &mut cap_rx,
         done: &mut done_rx,
         out: &mut out_rx,
@@ -64,6 +67,13 @@ pub(super) async fn run(
     }
     let code = slots.signal.as_ref().and_then(Signal::disconnect_code);
     r = settle_lost(r.0, r.1, code);
+    if play.since.is_none() {
+        match &r.0 {
+            Outcome::End(EndReason::Left, _) => join.finish("已取消"),
+            Outcome::End(reason, _) => join.fail(&format_args!("{reason:?}")),
+            Outcome::Lost(l) => join.fail(&l.message),
+        }
+    }
     slots.end_signal(!r.1);
     let actions = mic.mic.on_disconnected();
     let capture = slots.capture.take();
@@ -80,6 +90,7 @@ pub(super) async fn run(
 }
 
 pub(super) struct Chans<'a> {
+    join: &'a Operation,
     pub(super) cap: &'a mut mpsc::UnboundedReceiver<CaptureEvent>,
     pub(super) done: &'a mut mpsc::UnboundedReceiver<ProducerDone>,
     pub(super) out: &'a mut mpsc::UnboundedReceiver<OutputEvent>,
@@ -164,7 +175,6 @@ pub(super) async fn run_loop(
                 sink(link.event(up, rtt, DownStats::from_jitter(&s, depth)));
             }
             () = &mut deadline, if !connected => {
-                log::warn!("语音媒体连接超时");
                 return (lost("语音连接超时"), false);
             }
             c = ctl.recv() => match c {
@@ -174,26 +184,15 @@ pub(super) async fn run_loop(
                         play.sync(playback, false).await;
                     }
                     let actions = mic.mic.set_muted(muted);
-                    log::info!(
-                        "KOOK 控制闭麦 muted={muted} mic_muted={} running={} actions={actions:?}",
-                        mic.mic.muted(),
-                        mic.mic.running()
-                    );
                     mic.apply(actions, capture, Some(tx)).await;
                 }
                 Some(Ctl::Deafen(on, tx)) => {
                     let change = deafen_prefs(mic.prefs, on);
-                    log::info!("KOOK 控制听筒 deafened={on} mic_change={change:?}");
                     play.sync_headset();
                     play.sync(playback, false).await;
                     match change {
                         Some(muted) => {
                             let actions = mic.mic.set_muted(muted);
-                            log::info!(
-                                "KOOK 听筒联动闭麦 muted={muted} mic_muted={} running={} actions={actions:?}",
-                                mic.mic.muted(),
-                                mic.mic.running()
-                            );
                             mic.apply(actions, capture, Some(tx)).await;
                         }
                         None => {
@@ -254,8 +253,6 @@ pub(super) async fn run_loop(
                 }
                 Some(Ctl::Leave) | None => return (Outcome::End(EndReason::Left, None), false),
                 Some(Ctl::Wake) => {
-                    let down = health.down_for(Instant::now());
-                    log::info!("主网关或系统网络已恢复；语音媒体断开 {down:?}");
                     if health.disconnected() {
                         return (Outcome::Lost(Lost { message: "网络恢复后重新连接".into(), urgent: true, stable: false }), false);
                     }
@@ -283,13 +280,7 @@ pub(super) async fn run_loop(
             _ = speak.tick(), if play.live => play.tick(),
             Some(ev) = ch.out.recv() => play.on_output(ev, playback),
             Some((pause, result)) = ch.done.recv() => {
-                let err = result.as_ref().err().cloned();
                 let actions = mic.mic.on_producer(pause, result);
-                log::info!(
-                    "KOOK MicCtl::on_producer pause={pause} err={err:?} mic_muted={} running={} actions={actions:?}",
-                    mic.mic.muted(),
-                    mic.mic.running()
-                );
                 mic.sync_prefs();
                 mic.apply(actions, capture, None).await;
             }
@@ -299,19 +290,12 @@ pub(super) async fn run_loop(
             }
             ev = live.media_rx.recv() => match ev {
                 Some(MediaEvent::State(Leg::Send, PcState::Connected)) if !connected => {
-                    log::info!("语音媒体连接已建立");
+                    ch.join.finish("语音已连接");
                     connected = true;
                     play.since = Some(Instant::now());
                     let _ = health.on_media(0, true, Instant::now());
                     sink(VoiceEvent::state(Phase::Connected, None, None));
                     let actions = mic.mic.on_connected(live.say, live.paused);
-                    log::info!(
-                        "KOOK MicCtl::on_connected say={} paused={} mic_muted={} running={} actions={actions:?}",
-                        live.say,
-                        live.paused,
-                        mic.mic.muted(),
-                        mic.mic.running()
-                    );
                     mic.apply(actions, capture, None).await;
                     play.live = true;
                     play.sync_headset();
@@ -322,7 +306,9 @@ pub(super) async fn run_loop(
                     return (lost(format!("{}连接失败", if leg == Leg::Send { "推流" } else { "拉流" })), false);
                 }
                 Some(MediaEvent::State(leg, st @ (PcState::Connected | PcState::Disconnected))) => {
-                    log::info!("语音媒体连接 {leg:?} {st:?}");
+                    if st == PcState::Disconnected {
+                        log::warn!("语音媒体连接中断 {leg:?}");
+                    }
                     if let Some(d) = health.on_media(usize::from(leg == Leg::Recv), st == PcState::Connected, Instant::now()) {
                         log::info!("语音媒体连接 {leg:?} 恢复，断开 {}ms", d.as_millis());
                     }
@@ -358,11 +344,7 @@ pub(super) async fn run_loop(
                         live.say = say;
                         room.on_notification(&method, &data, &live.params, sink);
                         let actions = mic.mic.set_say(say);
-                        log::info!(
-                            "KOOK 自己发言权限变更 method={method} permission_say={say} mic_muted={} running={} actions={actions:?}",
-                            mic.mic.muted(),
-                            mic.mic.running()
-                        );
+                        log::info!("KOOK 发言权限变更，允许发言={say}");
                         mic.apply(actions, capture, None).await;
                     } else if let Some(offer) = room.on_notification(&method, &data, &live.params, sink)
                         && let Ok(sdp) = offer

@@ -173,7 +173,6 @@ impl Denoise {
         }
         match Denoiser::new() {
             Ok(d) => {
-                log::info!("Agora 降噪实例已就绪");
                 if let Ok(mut s) = self.0.slot.lock() {
                     *s = Some(d);
                 }

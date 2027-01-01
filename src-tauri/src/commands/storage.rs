@@ -30,6 +30,7 @@ pub async fn storage_relocate(
     app: tauri::AppHandle,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
+    log::info!("准备迁移数据，停止共享和语音");
     super::stop_share(&app).await;
     let old = voice.0.lock().await.session.take();
     if let Some(s) = old {
@@ -42,7 +43,8 @@ pub async fn storage_relocate(
 
 #[tauri::command]
 pub async fn storage_switch(path: Option<PathBuf>) -> AppResult<()> {
-    storage::switch(path.as_deref())
+    let op = crate::diag::Operation::start("切换数据目录", "校验并记录位置");
+    op.complete(storage::switch(path.as_deref()))
 }
 
 #[tauri::command]

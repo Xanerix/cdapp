@@ -192,6 +192,7 @@ impl Capture {
                     let _ = released_tx.send(());
                 });
             if let Err(e) = spawned {
+                log::warn!("创建麦克风采集线程失败：{e}");
                 let _ = events.send(CaptureEvent::Failed {
                     epoch,
                     status: MicStatus::Error,
@@ -238,7 +239,9 @@ impl Capture {
         }
         self.sender.abort();
         let dropped = self.frames.dropped();
-        log::info!("麦克风采集已停止 epoch={epoch} dropped={dropped}");
+        if dropped > 0 {
+            log::warn!("麦克风采集结束，丢弃 {dropped} 帧 epoch={epoch}");
+        }
         dropped
     }
 }

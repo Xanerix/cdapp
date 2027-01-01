@@ -1,7 +1,6 @@
 import { api, errorText } from "../../lib/api";
 import { Effect, playEffect } from "../effects";
 import { hotkeys, onHotkeyHold, onHotkeyReset, onHotkeyStatus } from "../hotkey";
-import { diag } from "./diag";
 import { PTT_ACTION, clearSelfSpeaking, inputMode, mic, output, pttHeld, setInputModeState, setMic, setPttHeld, voice, voiceActive, vt, type InputMode } from "./state";
 
 export function sendTalk(open: boolean) {
@@ -27,10 +26,6 @@ export async function checkPtt() {
 }
 
 export function pttDown() {
-  const skip = inputMode() !== "ptt" ? "非按键说话模式" : pttHeld() ? null
-    : voice.phase !== "connected" || !voice.generation ? `语音${voice.phase}`
-    : mic.muted ? "麦克风已关" : output.deafened ? "耳机已关" : null;
-  if (skip) diag("info", `按键说话按下被忽略：${skip}`);
   if (inputMode() !== "ptt" || pttHeld()) return;
   if (voice.phase !== "connected" || !voice.generation) return;
   if (mic.muted || output.deafened) return;

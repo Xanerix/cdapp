@@ -73,6 +73,10 @@ async fn encoder_reports_are_limited_and_a_failed_bitrate_update_is_nonfatal() {
     stats.sent_fps = 60;
     push.encoder_stats(60, stats).await;
     assert_eq!(push.last_report, Some(reported));
+    stats.loss_percent = 0;
+    push.encoder_stats(60, stats).await;
+    assert!(push.last_baseline.unwrap() >= reported);
+    stats.loss_percent = 2;
     push.last_report = reported.checked_sub(Duration::from_secs(31));
     push.encoder_stats(60, stats).await;
     assert!(push.last_report.unwrap() >= reported);

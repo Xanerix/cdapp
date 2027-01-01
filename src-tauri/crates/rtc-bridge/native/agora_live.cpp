@@ -232,6 +232,7 @@ extern "C" int32_t agora_live_start(const volc_live* live, int32_t china, volc_e
         g_push_stream_ready = false;
         agora_internal::copy_str(g_push_token, sizeof g_push_token, live->token);
         agora_internal::copy_str(g_push_channel, sizeof g_push_channel, live->room);
+        if (cb) cb(user, SHARE_EV_START_STAGE, SHARE_START_ENGINE, 0, 0, 0);
         rc = agora_internal::ensure_engine(live->app_id, &raw, china != 0);
         if (rc != SHARE_OK) {
             stop_push();
@@ -249,6 +250,7 @@ extern "C" int32_t agora_live_start(const volc_live* live, int32_t china, volc_e
             o.publishCameraTrack = false;
             o.publishMicrophoneTrack = false;
             o.publishScreenTrack = false;
+            pemit(SHARE_EV_START_STAGE, SHARE_START_JOIN);
             raw = agora_internal::g_engine->joinChannelEx(g_push_token, push_conn(), o, &g_push_handler);
             if (raw != 0) {
                 stop_push();
@@ -268,9 +270,13 @@ extern "C" int32_t agora_live_start(const volc_live* live, int32_t china, volc_e
                 g_cap.enableHighLight = true;
                 g_cap.highLightColor = 0xFFFFD700;
                 g_cap.highLightWidth = 5;
+                pemit(SHARE_EV_START_STAGE, SHARE_START_WGC);
                 const bool external = start_external(source, live->frame_rate);
                 if (g_capture.draining()) rc = SHARE_ERR_CAPTURE_TIMEOUT;
-                else if (!external) rc = start_internal(source, raw);
+                else if (!external) {
+                    pemit(SHARE_EV_START_STAGE, SHARE_START_FALLBACK);
+                    rc = start_internal(source, raw);
+                }
                 if (rc != SHARE_OK) {
                     stop_push();
                 } else {

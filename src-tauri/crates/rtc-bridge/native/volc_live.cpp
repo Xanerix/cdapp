@@ -273,6 +273,7 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, shar
             rc = SHARE_ERR_SOURCE;
             return;
         }
+        if (cb) cb(user, SHARE_EV_START_STAGE, SHARE_START_ENGINE, 0, 0, 0);
         volc_internal::close_preview();
         set_cb(cb, peer_cb, user);
         timeBeginPeriod(1);
@@ -296,6 +297,7 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, shar
         rcfg.is_auto_publish = false;
         rcfg.is_auto_subscribe_audio = false;
         rcfg.is_auto_subscribe_video = false;
+        emit(SHARE_EV_START_STAGE, SHARE_START_JOIN);
         raw = volc_internal::g_room->joinRoom(live->token, ui, rcfg);
         if (raw != 0) {
             volc_internal::teardown();
@@ -326,6 +328,7 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, shar
         } else {
             g_media = kMediaStreamTypeVideo;
         }
+        emit(SHARE_EV_START_STAGE, SHARE_START_WGC);
         if (start_external(live, source)) {
             emit(SHARE_EV_CAPTURE_MODE, 1);
             rc = SHARE_OK;
@@ -348,6 +351,7 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, shar
         p.capture_mouse_cursor = kMouseCursorCaptureStateOn;
         p.highlight_config.enable_highlight = true;
         p.highlight_config.border_color = 0xFFFFD700;
+        emit(SHARE_EV_START_STAGE, SHARE_START_FALLBACK);
         raw = volc_internal::g_video->startScreenVideoCapture(src, p);
         if (raw != 0) {
             volc_internal::teardown();

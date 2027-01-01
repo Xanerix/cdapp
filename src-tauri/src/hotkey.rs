@@ -229,8 +229,11 @@ fn dispatch<R: Runtime>(app: &AppHandle<R>, combo: Combo, down: bool) {
         return;
     };
     let Some(action) = hk.route(combo, down) else {
-        if down && hk.inner.lock().is_ok_and(|g| g.near_miss(combo)) {
-            log::info!("已绑定按键因修饰键不符未触发：当前修饰键 {}", combo.mods);
+        if down
+            && log::log_enabled!(log::Level::Debug)
+            && hk.inner.lock().is_ok_and(|g| g.near_miss(combo))
+        {
+            log::debug!("已绑定按键因修饰键不符未触发：当前修饰键 {}", combo.mods);
         }
         return;
     };
@@ -253,19 +256,13 @@ fn listen<R: Runtime>(app: &AppHandle<R>, stop: &AtomicBool, ready: &mpsc::Sende
         }
     };
     let _ = ready.send(Ok(()));
-    log::info!("快捷键监听启动，绑定 {} 个", config::load().len());
     let mut matcher = Matcher::default();
     let mut dog = Watchdog::default();
     let mut poller = Poller::default();
-    let mut seen = false;
     while !stop.load(Ordering::SeqCst) {
         match listener.recv_timeout(POLL) {
             Ok(e) => {
                 dog.heard();
-                if !seen {
-                    seen = true;
-                    log::info!("快捷键监听已收到按键事件");
-                }
                 if let (Some(key), true) = (e.key, e.is_key_down) {
                     poller.heard(key, Instant::now());
                 }
@@ -290,7 +287,6 @@ fn listen<R: Runtime>(app: &AppHandle<R>, stop: &AtomicBool, ready: &mpsc::Sende
             dispatch(app, combo, down);
         }
     }
-    log::info!("快捷键监听停止，绑定 {} 个", config::load().len());
 }
 
 fn bound_combos<R: Runtime>(app: &AppHandle<R>) -> Vec<Combo> {
@@ -369,7 +365,7 @@ pub(crate) fn shutdown<R: Runtime>(app: &AppHandle<R>) {
 
 fn emit_trigger<R: Runtime>(app: &AppHandle<R>, action: &str, down: bool) {
     if let Err(e) = app.emit_to(MAIN, TRIGGER_EVENT, Trigger { action, down }) {
-        log::warn!("事件广播失败：{e}");
+        log::warn!("发送快捷键触发事件失败：{e}");
     }
 }
 
@@ -431,7 +427,7 @@ fn apply_locked<R: Runtime>(
         g.active = active;
     }
     if let Err(e) = app.emit_to(MAIN, STATUS_EVENT, &entries) {
-        log::warn!("事件广播失败：{e}");
+        log::warn!("发送快捷键绑定状态失败：{e}");
     }
     Ok(entries)
 }
