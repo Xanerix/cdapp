@@ -168,7 +168,7 @@ test("频道悬停按钮焦点可达且与语音成员行保持盒尺寸恒定",
 test("全部可滚动容器配置稳定滚动槽、焦点框无裁切且右侧对齐对称", () => {
   const stableContainers = [
     ".channel-list", ".member-menu.menu-sub", ".screen-viewer-list", ".message-box",
-    ".msg-edit textarea", ".send-wrap textarea", ".members", ".audio-list",
+    ".msg-edit textarea", ".members", ".audio-list",
     ".composer-input", ".ep-body", ".st-nav", ".st-main", ".kmd-pre", ".share-grid",
     ".uc-invite-list", ".inv-candidate-list", ".inv-table-body", ".cm-scroll",
     ".cm-textarea", ".cm-role-list", ".cm-add-list", ".cm-target-list", ".cm-perm-matrix",
@@ -239,7 +239,7 @@ test("全部可滚动容器配置稳定滚动槽、焦点框无裁切且右侧�
 
   const companions: Array<[string, string]> = [
     [".channel-list", "padding: 8px 12px 8px 8px"], [".msg", "margin: 0 12px 0 16px"],
-    [".new-line", "margin: 17px 20px 0 24px"], [".outgoing", "margin: 0 16px 0 76px"],
+    [".outgoing", "margin: 0 16px 0 76px"],
     [".members-content", "width: 237px"], [".member-title", "padding: 16px 8px 0 24px"],
     [".member", "margin: 0 8px 2px 12px"], [".ep-body", "padding: 0 4px 8px 8px"],
     [".st-nav", "left: calc(var(--st-left) - var(--st-gap) - var(--st-nav) - 4px)"],
