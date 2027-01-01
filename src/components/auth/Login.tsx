@@ -4,7 +4,6 @@ import { enterWorkspace, session, setSession } from "../../stores/session";
 import LoginOverview, { type OverviewRefs } from "./LoginOverview";
 import KookLogin from "./KookLogin";
 import OopzLogin, { createOopzCtrl } from "./OopzLogin";
-import QrLogin from "./QrLogin";
 
 type ReturnTarget = "kook" | "oopz" | "enter";
 
@@ -140,17 +139,9 @@ export default function Login() {
                 fallback={<OopzLogin ctrl={oopz} />}
               >
                 <KookLogin
+                  confirming={kookConfirming}
                   onConfirming={setKookConfirming}
                   onSuccess={onPlatformSuccess}
-                  scan={{
-                    label: "扫码登录",
-                    busy: kookConfirming,
-                    render: () => <QrLogin
-                      active={() => view() === "focus" && focusTarget() === "kook"}
-                      onConfirming={setKookConfirming}
-                      onSuccess={onPlatformSuccess}
-                    />,
-                  }}
                 />
               </Show>
             </div>

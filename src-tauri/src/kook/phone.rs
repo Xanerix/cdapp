@@ -1,4 +1,3 @@
-//! KOOK phone forms and response validation shared by desktop and Android.
 use serde_json::{Value, json};
 
 pub type FormResult<T> = Result<T, &'static str>;
@@ -66,7 +65,6 @@ impl<'a> Phone<'a> {
     }
 }
 
-// Intentionally no Debug. Both the password and SMS code are single-use request data.
 pub struct Form {
     pub path: &'static str,
     pub body: Value,
@@ -115,7 +113,6 @@ impl Form {
             || body.get("success").is_some_and(|v| v != true)
             || (sending && body.get("code").is_none() && body["success"] != true);
         if invalid {
-            // Never surface arbitrary response text, which can echo a phone or credential.
             if code == 429 {
                 return Err("请求过于频繁，请稍后再试");
             }

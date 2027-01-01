@@ -236,12 +236,6 @@
   line-height: inherit;
 }
 .kook-agreement button:hover { text-decoration: underline; }
-.kook-form .signup-note {
-  margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--c-text-3);
-}
 .kook-form .form-error { margin: 7px 0; }
 .kook-form .code-btn { font-variant-numeric: tabular-nums; }
 .phone-group { display: flex; gap: 8px; }

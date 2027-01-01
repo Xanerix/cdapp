@@ -1,26 +1,23 @@
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
-import { invoke } from "@tauri-apps/api/core";
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import Eye from "lucide-solid/icons/eye";
 import EyeOff from "lucide-solid/icons/eye-off";
-import { errorKind, errorText, type Raw } from "../../lib/api";
+import { api, errorKind, errorText } from "../../lib/api";
 import { accountGen, loginKookComplete, session } from "../../stores/session";
+import QrLogin from "./QrLogin";
 
-const phoneMethods = [
-  ["sms", "验证码登录"], ["password", "密码登录"],
+const methods = [
+  ["qr", "扫码登录"], ["sms", "验证码登录"], ["password", "密码登录"],
 ] as const;
-type Method = "qr" | typeof phoneMethods[number][0];
-let retryAt = 0; // Preserve the cooldown when returning to the login page, never the number.
+type Method = typeof methods[number][0];
+let retryAt = 0;
 const remaining = () => Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
 
 export default function KookLogin(props: {
   onConfirming: (active: boolean) => void;
   onSuccess: () => void;
-  // The caller supplies the optional QR tab and owns its polling lifecycle.
-  scan?: { label: string; busy: () => boolean; render: () => JSX.Element };
+  confirming: () => boolean;
 }) {
-  const methods: readonly (readonly [Method, string])[] = props.scan
-    ? [["qr", props.scan.label], ...phoneMethods] : phoneMethods;
-  const [method, setMethod] = createSignal<Method>(methods[0][0]);
+  const [method, setMethod] = createSignal<Method>("qr");
   const [number, setNumber] = createSignal("");
   const [editingNumber, setEditingNumber] = createSignal(false);
   const [prefix, setPrefix] = createSignal("86");
@@ -32,7 +29,7 @@ export default function KookLogin(props: {
   const [seconds, setSeconds] = createSignal(remaining());
   const [busy, setBusy] = createSignal<"verify" | "submit" | null>(null);
   const sms = () => method() === "sms";
-  const locked = () => !!busy() || !!props.scan?.busy();
+  const locked = () => !!busy() || props.confirming();
   let mounted = true;
   let policyRun = 0;
   let timer: number | undefined;
@@ -114,7 +111,7 @@ export default function KookLogin(props: {
     pending(sendCode ? "verify" : "submit");
     try {
       if (sendCode) {
-        await invoke<void>("kook_send_sms", base);
+        await api.kookSendSms(base);
         retryAt = Date.now() + 60_000;
         if (mounted) {
           setCode("");
@@ -124,8 +121,8 @@ export default function KookLogin(props: {
       }
       const generation = accountGen();
       const me = sms()
-        ? await invoke<Raw>("kook_login_sms", { ...base, code: code() })
-        : await invoke<Raw>("kook_login_password", { ...base, password: password() });
+        ? await api.kookLoginSms(base, code())
+        : await api.kookLoginPassword(base, password());
       if (generation !== accountGen() || session.me) return;
       if (mounted) clearCredentials();
       if (await loginKookComplete(me)) {
@@ -146,7 +143,7 @@ export default function KookLogin(props: {
     if (busy()) return;
     const run = ++policyRun;
     setError("");
-    try { await invoke<void>("kook_open_policy", { policy }); }
+    try { await api.kookOpenPolicy(policy); }
     catch { if (mounted && run === policyRun) setError("请前往 KOOK 官网查看用户协议和隐私政策"); }
   }
   return <div class="kook-login">
@@ -158,9 +155,11 @@ export default function KookLogin(props: {
           disabled={locked()} onClick={() => choose(id)}>{label}</button>
       }</For>
     </div>
-    <Show when={method() === "qr" && props.scan}>{scan =>
-      <div id="kook-panel" role="tabpanel" aria-labelledby="kook-tab-qr">{scan().render()}</div>
-    }</Show>
+    <Show when={method() === "qr"}>
+      <div id="kook-panel" role="tabpanel" aria-labelledby="kook-tab-qr">
+        <QrLogin active={() => method() === "qr"} onConfirming={props.onConfirming} onSuccess={props.onSuccess} />
+      </div>
+    </Show>
     <Show when={method() !== "qr"}>
       <form id="kook-panel" role="tabpanel" aria-labelledby={"kook-tab-" + method()} class="kook-form"
         onSubmit={e => { e.preventDefault(); void request(false); }} noValidate>
@@ -218,9 +217,6 @@ export default function KookLogin(props: {
           <button type="button" disabled={!!busy()} onClick={() => void openPolicy("terms")}>《用户协议》</button>
           和<button type="button" disabled={!!busy()} onClick={() => void openPolicy("privacy")}>《隐私政策》</button>
         </div>
-        <Show when={sms() || props.scan}>
-          <p class="signup-note">{sms() ? "未注册的手机号登录后会创建 KOOK 账号。" : "密码仅用于本次登录，不会保存在本机。"}</p>
-        </Show>
         <p class="form-error" role="alert">{error()}</p>
         <button class="btn-primary full-btn" type="submit" disabled={!!busy()}>
           {busy() === "submit" ? "登录中…" : "登录"}

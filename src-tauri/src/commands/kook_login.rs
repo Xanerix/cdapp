@@ -49,7 +49,6 @@ fn check_current(state: &Mutex<AppState>, generation: u64) -> AppResult<()> {
     Ok(())
 }
 
-// Never redirect a credential POST, include it in logs or automatically retry it.
 async fn submit(origin: &str, form: Form) -> AppResult<Option<String>> {
     let client = reqwest::Client::builder().user_agent(crate::kook::USER_AGENT);
     let client = client

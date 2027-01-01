@@ -5,7 +5,6 @@ import { session, setSession } from "../../../../stores/session";
 import Login from "../../Login";
 import Modal from "../../../common/Modal";
 
-// Runs in the same isolated Solid DOM process as qrLoginDomSuite.
 export async function runKookLoginDomSuite() {
   hold.clear();
   pending.length = 0;

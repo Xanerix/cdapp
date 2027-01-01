@@ -1,5 +1,5 @@
-// Runs in the separate verification window. No phone, password or app commands.
 (() => {
+  "use strict";
   const { provider, instance } = document.documentElement.dataset;
   const status = document.querySelector('[role="status"]');
   let finished = false;
@@ -11,9 +11,15 @@
     const query = new URLSearchParams({ ret: String(ret) });
     if (ticket) query.set("ticket", ticket);
     if (randStr) query.set("randStr", randStr);
-    location.replace("https://kook-verify.localhost/?" + query.toString());
+    location.replace("https://kook-verify.localhost/#" + query.toString());
   }
   document.getElementById("cancel").onclick = () => finish(2);
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      finish(2);
+    }
+  });
   const unavailable = () => finish(3);
   const ready = () => {
     if (finished) return;
@@ -37,7 +43,6 @@
           onReady: ready,
           onError: unavailable,
           onVerify(error, result) {
-            // The widget refreshes after an incorrect attempt.
             if (finished || error) return;
             if (!valid(result?.validate)) return finish(1);
             finish(0, result.validate);

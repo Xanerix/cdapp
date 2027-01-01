@@ -28,7 +28,6 @@ pub(crate) fn sync_denoise_auth(s: &AppState) -> bool {
     logged
 }
 
-// A cancelled QR poll or a late phone response must never replace a newer login.
 pub(crate) fn begin_kook_login(state: &Mutex<AppState>) -> AppResult<u64> {
     let mut s = lock(state)?;
     if s.token.is_some() {
@@ -40,7 +39,6 @@ pub(crate) fn begin_kook_login(state: &Mutex<AppState>) -> AppResult<u64> {
     Ok(s.kook_login_gen)
 }
 
-// The generation check, credential write, and publication are one critical section.
 pub(crate) fn commit_kook_login(
     state: &Mutex<AppState>,
     generation: u64,

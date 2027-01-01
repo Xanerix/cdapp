@@ -1,23 +1,20 @@
-//! Desktop window for the KOOK challenge.
-//! The SDK sees only the provider's public instance ID. Credentials and API
-//! requests remain in the main window and the Rust login command.
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::Value;
 use tauri::http::Response;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tokio::sync::oneshot;
 use url::Url;
 
-use super::captcha::{CALLBACK, Challenge};
+use super::captcha::{CALLBACK, Challenge, Resources};
+use crate::captcha::{WINDOW_HEIGHT, WINDOW_WIDTH, centered_position, is_dark};
 use crate::error::{AppError, AppResult};
 
 const SCHEME: &str = "kook-captcha";
 const TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Default)]
-struct Page(Mutex<Option<(String, Value)>>);
+struct Page(Mutex<Option<(String, Resources)>>);
 
 impl Page {
     fn serve(&self, label: &str, path: &str) -> Response<Vec<u8>> {
@@ -33,10 +30,16 @@ impl Page {
         let Some((_, assets)) = current.as_ref().filter(|(key, _)| key == label) else {
             return missing();
         };
-        let (key, mime) = match path {
-            "/" | "" => ("html", "text/html; charset=utf-8"),
-            "/captcha.js" => ("js", "application/javascript; charset=utf-8"),
-            "/captcha.css" => ("css", "text/css; charset=utf-8"),
+        let (bytes, mime): (&[u8], _) = match path {
+            "/" | "" => (assets.html.as_bytes(), "text/html; charset=utf-8"),
+            "/captcha.js" => (
+                include_bytes!("../../../src/webviews/kookCaptcha.js"),
+                "application/javascript; charset=utf-8",
+            ),
+            "/captcha.css" => (
+                include_bytes!("../../../src/webviews/kookCaptcha.css"),
+                "text/css; charset=utf-8",
+            ),
             _ => return missing(),
         };
         let mut response = Response::builder()
@@ -44,15 +47,15 @@ impl Page {
             .header("Cache-Control", "no-store")
             .header("X-Content-Type-Options", "nosniff")
             .header("Referrer-Policy", "no-referrer");
-        if key == "html" {
-            response = response.header(
-                "Content-Security-Policy",
-                assets["policy"].as_str().unwrap_or("default-src 'none'"),
-            );
+        if matches!(path, "/" | "") {
+            response = response
+                .header("Content-Security-Policy", &assets.policy)
+                .header(
+                    "Permissions-Policy",
+                    "camera=(), microphone=(), geolocation=(), display-capture=()",
+                );
         }
-        response
-            .body(assets[key].as_str().unwrap_or_default().as_bytes().to_vec())
-            .unwrap_or_default()
+        response.body(bytes.to_vec()).unwrap_or_default()
     }
 }
 
@@ -66,19 +69,11 @@ pub(crate) fn protocol(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         })
 }
 
-fn allowed(url: &Url, hosts: &[&str]) -> bool {
-    if url.as_str() == "about:blank" {
-        return true;
-    }
-    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
-        return false;
-    }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    (url.scheme() == SCHEME && host == "localhost")
-        || (url.scheme() == "https"
-            && (host == "kook-captcha.localhost" || (!host.contains('*') && hosts.contains(&host))))
+fn allowed(url: &Url) -> bool {
+    matches!(
+        url.as_str(),
+        "kook-captcha://localhost/" | "https://kook-captcha.localhost/" | "about:blank"
+    )
 }
 
 struct WindowGuard {
@@ -104,13 +99,12 @@ pub(crate) async fn show(app: &AppHandle, challenge: &Challenge) -> AppResult<Ur
     let label = format!("kook-captcha-{}", rand::random::<u64>());
     let url = Url::parse("kook-captcha://localhost/")
         .map_err(|_| AppError::Other("验证页地址无效".into()))?;
-    let hosts = challenge.hosts();
     let (tx, rx) = oneshot::channel();
     let reply = Arc::new(Mutex::new(Some(tx)));
     let nav = reply.clone();
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::CustomProtocol(url))
         .title("KOOK 安全验证")
-        .inner_size(420.0, 420.0)
+        .inner_size(WINDOW_WIDTH, WINDOW_HEIGHT)
         .resizable(false)
         .maximizable(false)
         .minimizable(false)
@@ -128,9 +122,9 @@ pub(crate) async fn show(app: &AppHandle, challenge: &Challenge) -> AppResult<Ur
                 }
                 return false;
             }
-            allowed(target, hosts)
+            allowed(target)
         });
-    if let Some((x, y)) = crate::oopz::captcha::centered_position(app) {
+    if let Some((x, y)) = centered_position(app) {
         builder = builder.position(x, y);
     } else {
         builder = builder.center();
@@ -144,7 +138,8 @@ pub(crate) async fn show(app: &AppHandle, challenge: &Challenge) -> AppResult<Ur
     *app.state::<Page>()
         .0
         .lock()
-        .map_err(|_| AppError::Cancelled)? = Some((label.clone(), challenge.resources()));
+        .map_err(|_| AppError::Cancelled)? =
+        Some((label.clone(), challenge.resources(is_dark(app))));
     let _guard = WindowGuard {
         app: app.clone(),
         label,
@@ -170,8 +165,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // Explicit, isolated Windows integration check. Never calls a phone endpoint
-    // or provides a solution. The only action is our own page's Cancel button.
     #[cfg(windows)]
     #[test]
     #[ignore = "needs an interactive WebView2 desktop and the public verification SDK"]
@@ -180,6 +173,11 @@ mod tests {
         let mut context = tauri::generate_context!();
         context.config_mut().app.windows.clear();
         let app = protocol(tauri::Builder::default().any_thread())
+            .manage(Mutex::new(crate::theme::Snapshot {
+                mode: crate::theme::Mode::Light,
+                revision: 0,
+                backdrop: false,
+            }))
             .setup(move |app| {
                 WebviewWindowBuilder::new(
                     app,
@@ -190,8 +188,12 @@ mod tests {
                 .build()?;
                 let app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let result =
-                        tokio::time::timeout(Duration::from_secs(90), check_cancel(&app)).await;
+                    let handle = app.clone();
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(90),
+                        tokio::spawn(async move { check_cancel(&handle).await }),
+                    )
+                    .await;
                     let _ = tx.send(result);
                     app.exit(0);
                 });
@@ -200,7 +202,7 @@ mod tests {
             .build(context)
             .unwrap();
         app.run_return(|_, _| {});
-        rx.recv().unwrap().unwrap().unwrap();
+        rx.recv().unwrap().unwrap().unwrap().unwrap();
     }
 
     #[cfg(windows)]
@@ -217,7 +219,9 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     for (label, w) in app.webview_windows() {
                         if label.starts_with("kook-captcha-") {
-                            let _ = w.eval("if (document.querySelector('[role=status]')?.textContent === '请完成下方验证') document.getElementById('cancel')?.click()");
+                            let _ = w.eval(include_str!(
+                                "../../../src/webviews/__tests__/cancelKookCaptcha.js"
+                            ));
                         }
                     }
                 }
@@ -241,7 +245,7 @@ mod tests {
         let challenge = Challenge::from_settings(&json!({"captcha_instance":12})).unwrap();
         let page = Page(Mutex::new(Some((
             "active".to_owned(),
-            challenge.resources(),
+            challenge.resources(false),
         ))));
         for path in ["/", "/captcha.js", "/captcha.css"] {
             let response = page.serve("active", path);
@@ -259,31 +263,19 @@ mod tests {
     }
 
     #[test]
-    fn yidun_dns_probe_is_never_a_navigation_target() {
-        let challenge = Challenge::from_settings(&json!({
-            "sms_captcha":{"provider":"yidun","params":{"instance":"abc"}}
-        }))
-        .unwrap();
-        for host in ["*.nstool.netease.com", "probe.nstool.netease.com"] {
-            let url = Url::parse(&format!("https://{host}/ip.js")).unwrap();
-            assert!(!allowed(&url, challenge.hosts()));
-        }
-    }
-
-    #[test]
-    fn verification_navigation_only_allows_local_and_matching_provider() {
-        let challenge = Challenge::from_settings(&json!({"captcha_instance":12})).unwrap();
-        let ok = |url: &str| allowed(&Url::parse(url).unwrap(), challenge.hosts());
+    fn navigation_excludes_remote_pages_and_other_application_windows() {
+        let ok = |url: &str| allowed(&Url::parse(url).unwrap());
         assert!(ok("kook-captcha://localhost/"));
         assert!(ok("https://kook-captcha.localhost/"));
-        assert!(ok("https://turing.captcha.qcloud.com/TCaptcha.js"));
         for url in [
-            "http://turing.captcha.qcloud.com/",
+            "https://turing.captcha.qcloud.com/TCaptcha.js",
             "https://cstaticdun.126.net/",
+            "https://probe.nstool.netease.com/ip.js",
             "https://kook-captcha.localhost.example.org/",
             "kook-captcha://other/",
-            "https://turing.captcha.qcloud.com:8888/",
-            "https://a@turing.captcha.qcloud.com/",
+            "https://kook-captcha.localhost/captcha.js",
+            "https://kook-captcha.localhost:8888/",
+            "https://a@kook-captcha.localhost/",
             "https://kook-verify.localhost/",
             "https://tauri.localhost/",
             "file:///tmp/login",

@@ -1,5 +1,6 @@
 mod activity;
 pub mod audio;
+mod captcha;
 #[cfg(test)]
 mod command_permissions;
 mod commands;

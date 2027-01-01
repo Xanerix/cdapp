@@ -2,10 +2,9 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
-const source = readFileSync(new URL("../../../src-tauri/src/kook/captcha.js", import.meta.url), "utf8");
-const callback = "https://kook-verify.localhost/?ret=";
+const source = readFileSync(new URL("../../webviews/kookCaptcha.js", import.meta.url), "utf8");
+const callback = "https://kook-verify.localhost/#ret=";
 
-// Drive the real verification page without loading an SDK or sending a request.
 function page(provider: string, sdk: object) {
   const urls: string[] = [];
   const status = { textContent: "正在加载验证…" };
@@ -21,7 +20,7 @@ function page(provider: string, sdk: object) {
       createElement: () => script,
       head: { appendChild() {} },
     },
-    window: { innerWidth: 420, ...sdk },
+    window: { innerWidth: 420, addEventListener() {}, ...sdk },
     location: { replace: (url: string) => urls.push(url) },
     setTimeout(fn: () => void) { watchdog = fn; return 1; },
     clearTimeout() { watchdog = undefined; },

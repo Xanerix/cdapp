@@ -28,8 +28,12 @@ const TENCENT: &[&str] = &[
     "ssl.captcha.qq.com",
 ];
 
-#[derive(Clone)]
-pub struct Challenge {
+pub(super) struct Resources {
+    pub html: String,
+    pub policy: String,
+}
+
+pub(crate) struct Challenge {
     provider: &'static str,
     instance: String,
 }
@@ -71,7 +75,7 @@ impl Challenge {
         Ok(Self { provider, instance })
     }
 
-    pub fn hosts(&self) -> &'static [&'static str] {
+    fn hosts(&self) -> &'static [&'static str] {
         if self.provider == "yidun" {
             YIDUN
         } else {
@@ -79,7 +83,7 @@ impl Challenge {
         }
     }
 
-    pub fn resources(&self) -> Value {
+    pub(super) fn resources(&self, dark: bool) -> Resources {
         let hosts = self.hosts();
         let origins = hosts
             .iter()
@@ -87,13 +91,10 @@ impl Challenge {
             .map(|host| format!("https://{host}"))
             .collect::<Vec<_>>()
             .join(" ");
-        // The Yidun Web SDK compiles its templates dynamically. Keep this exception
-        // inside the short-lived challenge WebView, never in the Tauri app CSP.
         let scripts = hosts
             .iter()
             .filter(|host| !host.starts_with("ir-sdk.") && !host.starts_with("necaptcha."))
             .map(|&host| match host {
-                // load.min.js uses a random DNS probe subdomain only for /ip.js.
                 YIDUN_DNS => format!("https://{host}/ip.js"),
                 _ => format!("https://{host}"),
             })
@@ -108,22 +109,18 @@ impl Challenge {
             "default-src 'none'; script-src 'self' {eval} {scripts}; \
              style-src 'self' 'unsafe-inline' {origins}; img-src 'self' data: blob: {origins}; \
              font-src data: {origins}; media-src blob: {origins}; frame-src {origins}; \
-             connect-src {origins}; object-src 'none'; base-uri 'none'; form-action 'none'"
+             connect-src {origins}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         );
+        let theme = if dark { "dark" } else { "light" };
         let html = format!(
-            r#"<!DOCTYPE html><html lang="zh-CN" data-provider="{}" data-instance="{}">
+            r#"<!DOCTYPE html><html lang="zh-CN" data-theme="{theme}" data-provider="{}" data-instance="{}">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>KOOK 安全验证</title><link rel="stylesheet" href="/captcha.css"><script defer src="/captcha.js"></script></head>
 <body><main><h1>KOOK 安全验证</h1><p role="status">正在加载验证…</p>
 <button type="button" id="cancel">取消</button></main></body></html>"#,
             self.provider, self.instance
         );
-        json!({
-            "localHost": "kook-captcha.localhost", "callbackHost": CALLBACK,
-            "html": html, "hosts": hosts, "policy": policy,
-            "css": "html{font:16px system-ui;color:#253449;background:#f6f8fb}body{margin:0}main{padding:10vh 20px;text-align:center}h1{font-size:20px}p{color:#617085}button{font:inherit;background:white;color:#116bc0;border:1px solid #d6e2ef;padding:12px 32px;border-radius:14px}",
-            "js": include_str!("captcha.js"),
-        })
+        Resources { html, policy }
     }
 
     pub fn result(&self, url: &Url) -> Result<Option<Value>, &'static str> {
@@ -133,13 +130,16 @@ impl Challenge {
             || !url.username().is_empty()
             || url.password().is_some()
             || url.port().is_some()
+            || url.query().is_some()
         {
             return Err(INVALID);
         }
-        let field = |key| {
-            url.query_pairs()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.into_owned())
+        let fragment = url.fragment().ok_or(INVALID)?;
+        let field = |key: &str| {
+            let mut values =
+                url::form_urlencoded::parse(fragment.as_bytes()).filter(|(k, _)| k == key);
+            let (_, value) = values.next()?;
+            values.next().is_none().then(|| value.into_owned())
         };
         match field("ret").as_deref() {
             Some("2") => return Ok(None),
@@ -151,7 +151,6 @@ impl Challenge {
             |s: &String| !s.is_empty() && !s.chars().any(|c| c.is_control() || c.is_whitespace());
         let ticket = field("ticket")
             .filter(valid)
-            // Neither spelling of Tencent's fallback ticket is proof of verification.
             .filter(|s| !s.starts_with("terror_1001_") && !s.starts_with("trerror_1001_"))
             .ok_or(INVALID)?;
         let mut proof = json!({"provider":self.provider,"instance":self.instance,"ticket":ticket});
@@ -184,8 +183,8 @@ mod tests {
             "sms_captcha":{"provider":"yidun","params":{"instance":"abc"}}
         }))
         .unwrap()
-        .resources();
-        let policy = page["policy"].as_str().unwrap();
+        .resources(false);
+        let policy = &page.policy;
         let scripts = policy
             .split(';')
             .map(str::trim)
@@ -210,33 +209,25 @@ mod tests {
         }))
         .unwrap();
         let tencent = Challenge::from_settings(&json!({"default_captcha_instance":456})).unwrap();
-        let page = yidun.resources();
-        assert!(
-            page["html"]
-                .as_str()
-                .unwrap()
-                .contains("data-provider=\"yidun\"")
-        );
-        assert!(page["policy"].as_str().unwrap().contains("'unsafe-eval'"));
-        assert!(
-            !tencent.resources()["policy"]
-                .as_str()
-                .unwrap()
-                .contains("unsafe-eval")
-        );
-        assert!(
-            !page["policy"]
-                .as_str()
-                .unwrap()
-                .contains("https://*.163.com")
-        );
-        let url = |s: &str| Url::parse(&format!("https://{CALLBACK}/?{s}")).unwrap();
+        let page = yidun.resources(false);
+        assert!(page.html.contains("data-provider=\"yidun\""));
+        assert!(page.policy.contains("'unsafe-eval'"));
+        assert!(!tencent.resources(true).policy.contains("unsafe-eval"));
+        assert!(!page.policy.contains("https://*.163.com"));
+        let url = |s: &str| Url::parse(&format!("https://{CALLBACK}/#{s}")).unwrap();
         assert_eq!(yidun.result(&url("ret=2")), Ok(None));
         assert!(yidun.result(&url("ret=0")).is_err());
         assert!(yidun.result(&url("ret=1")).is_err());
+        assert!(yidun.result(&url("ret=0&ticket=a&ticket=b")).is_err());
+        assert!(yidun.result(&url("ret=0&ret=2&ticket=a")).is_err());
         assert!(
             yidun
-                .result(&Url::parse("https://other.invalid/?ret=2").unwrap())
+                .result(&Url::parse("https://kook-verify.localhost/?ret=0&ticket=a").unwrap())
+                .is_err()
+        );
+        assert!(
+            yidun
+                .result(&Url::parse("https://other.invalid/#ret=2").unwrap())
                 .is_err()
         );
         assert_eq!(
