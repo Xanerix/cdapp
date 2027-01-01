@@ -166,11 +166,8 @@ impl DownStats {
 #[must_use]
 pub fn down_loss(packets: u64, lost: u64) -> Option<f64> {
     let total = packets + lost;
-    if total < 20 {
-        return None;
-    }
     #[allow(clippy::cast_precision_loss)]
-    Some(lost as f64 / total as f64)
+    (total >= 20).then(|| lost as f64 / total as f64)
 }
 
 #[cfg(test)]

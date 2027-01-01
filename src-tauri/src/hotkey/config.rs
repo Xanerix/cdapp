@@ -17,7 +17,7 @@ pub(super) fn valid_action(id: &str) -> bool {
 }
 
 fn parse(bytes: &[u8]) -> Bindings {
-    let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(bytes) else {
+    let Some(Value::Object(root)) = crate::storage::parse_config(FILE, bytes) else {
         return Bindings::new();
     };
     let Some(Value::Object(map)) = root.get("bindings") else {
@@ -37,9 +37,7 @@ fn serialize(bindings: &Bindings) -> Vec<u8> {
 }
 
 pub(super) fn load() -> Bindings {
-    crate::storage::config_file(FILE)
-        .and_then(|p| std::fs::read(p).ok())
-        .map_or_else(Bindings::new, |b| parse(&b))
+    crate::storage::read_config(FILE).map_or_else(Bindings::new, |b| parse(&b))
 }
 
 pub(super) fn save(bindings: &Bindings) -> std::io::Result<()> {

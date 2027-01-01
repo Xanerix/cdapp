@@ -2,7 +2,7 @@ import { batch } from "solid-js";
 import { produce } from "solid-js/store";
 import { Effect, playEffect, playJoin } from "../effects";
 import { channelById } from "../session/state";
-import { diag } from "./diag";
+import { logUiAnomaly } from "../../lib/diag";
 import { pttUp } from "./ptt";
 import { IDLE, MIC_IDLE, MIC_WARN_STATUSES, OUT_IDLE, clearSelfSpeaking, mic, onSelfLevel, output, setMic, setOutput, setVoice, voice, vt, type VoicePayload } from "./state";
 
@@ -20,10 +20,6 @@ export function onVoiceEvent(p: VoicePayload) {
   const ev = p.event;
   switch (ev.type) {
     case "state":
-      diag(
-        ev.phase === "disconnected" && ev.reason && ev.reason !== "left" ? "warn" : "info",
-        `voice state gen=${p.generation} channel=${p.channelId} phase=${ev.phase}${ev.reason ? ` reason=${ev.reason}` : ""}${ev.attempt !== undefined ? ` attempt=${ev.attempt}/${ev.max ?? "?"}` : ""}${ev.message ? ` msg=${ev.message}` : ""}`,
-      );
       if (ev.phase !== "connected") pttUp();
       if (ev.phase === "disconnected") {
         batch(() => {
@@ -63,10 +59,6 @@ export function onVoiceEvent(p: VoicePayload) {
       setVoice({ quality: ev.quality ?? null, rtt: ev.rtt ?? null });
       return;
     case "joined":
-      diag(
-        "info",
-        `voice joined gen=${p.generation} channel=${p.channelId} peers=${ev.peers.length} meMicOff=${ev.me.micOff} serverMute=${ev.me.serverMute} permissionSay=${ev.me.permissionSay} localMuted=${mic.muted} localMicStatus=${mic.status}`,
-      );
       setVoice({ me: ev.me, peers: ev.peers.filter((x) => x.id !== ev.me.id) });
       if (vt.selfJoinPending) { vt.selfJoinPending = false; playJoin(ev.me.joinVoice); }
       return;
@@ -84,10 +76,7 @@ export function onVoiceEvent(p: VoicePayload) {
       setOutput("speaking", (s) => s.filter((x) => x !== ev.id));
       return;
     case "output":
-      diag(
-        ev.message ? "warn" : "info",
-        `voice output gen=${p.generation} ${output.deafened}/${output.active} -> ${ev.deafened}/${ev.active}${ev.device ? ` dev=${ev.device}` : ""}${ev.message ? ` msg=${ev.message}` : ""}`,
-      );
+      if (ev.message) logUiAnomaly("voice-output", `音频输出异常：${ev.message}`);
       if (ev.deafened) pttUp();
       setOutput({ deafened: ev.deafened, active: ev.active, device: ev.device ?? null, message: ev.message ?? null, ...(ev.deafened ? { speaking: [] } : {}) });
       return;
@@ -98,11 +87,12 @@ export function onVoiceEvent(p: VoicePayload) {
       const mismatch = (ev.status === "active" && ev.muted)
         || (ev.status === "muted" && !ev.muted)
         || (!mic.busy && !output.busy && ev.muted !== mic.muted);
-      const level = MIC_WARN_STATUSES.includes(ev.status) || mismatch ? "warn" : "info";
-      diag(
-        level,
-        `voice mic gen=${p.generation} ${mic.status}/${mic.muted} -> ${ev.status}/${ev.muted}${ev.device ? ` dev=${ev.device}` : ""}${ev.message ? ` msg=${ev.message}` : ""}`,
-      );
+      if (MIC_WARN_STATUSES.includes(ev.status) || mismatch) {
+        logUiAnomaly(
+          `voice-mic:${ev.status}`,
+          `麦克风${mismatch ? "状态不一致" : "异常"}，${mic.status} → ${ev.status}，静音 ${mic.muted} → ${ev.muted}${ev.message ? `，${ev.message}` : ""}`,
+        );
+      }
       if (ev.muted || ev.status !== "active") pttUp();
       if (ev.status !== "active" || ev.muted) clearSelfSpeaking();
       setMic({ status: ev.status, muted: ev.muted, device: ev.device ?? null, message: ev.message ?? null, ...(ev.status === "active" ? {} : { level: 0 }) });
@@ -114,9 +104,6 @@ export function onVoiceEvent(p: VoicePayload) {
     case "peer_changed": {
       const { id, ...rest } = ev.patch;
       const patch = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
-      if (voice.me?.id === id) {
-        diag("info", `voice self_peer_changed gen=${p.generation} patch=${JSON.stringify(patch)}`);
-      }
       setVoice(produce((s) => {
         if (s.me?.id === id) Object.assign(s.me, patch);
         const peer = s.peers.find((x) => x.id === id);

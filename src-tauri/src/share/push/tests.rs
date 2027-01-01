@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::super::bridge::{Event, Vendor};
-use super::super::signaling::ViewerInfo;
+use super::super::bridge::{EncoderStats, Event, Vendor};
+use super::super::signaling::{LiveEncoding, Simulcast, ViewerInfo};
 use super::driver::{Push, RoomAction, keep_early_event, release, room_action};
 use super::recovery::{
     LIVE_VENDOR_TEST_LOCK, MAX_RESUMES, REBUILD_GRACE, Resumes, Voice, clear_live_vendor,
@@ -11,6 +11,99 @@ use super::recovery::{
 };
 use super::{ShareEvent, VoiceEnded, live_vendor};
 use crate::error::{AppError, AppResult};
+
+#[test]
+fn codec_changes_only_reconfigure_the_main_stream_when_the_limit_changes() {
+    let encoding = LiveEncoding {
+        max_bitrate: 5_950_000,
+        max_bitrate_h265: Some(4_760_000),
+        simulcast: Simulcast::Auto {
+            resolution: 720,
+            frame_rate: 60,
+            bitrate: 4_250_000,
+        },
+    };
+    let mut push = Push {
+        encoding,
+        ..Push::default()
+    };
+    assert_eq!(push.change_codec(false), None);
+    let hevc = push.change_codec(true).unwrap();
+    assert_eq!(hevc.bitrate(push.hevc), 4_760_000);
+    assert_eq!(hevc.simulcast, Simulcast::SdkDefault);
+    assert_eq!(push.encoding, encoding);
+    assert_eq!(push.change_codec(true), None);
+    let original = push.change_codec(false).unwrap();
+    assert_eq!(original.bitrate(push.hevc), 5_950_000);
+    assert_eq!(push.encoding, encoding);
+}
+
+#[test]
+fn codec_is_remembered_for_later_tiers_even_without_a_separate_limit() {
+    let mut push = Push::default();
+    push.encoding.max_bitrate = 4_250_000;
+    assert_eq!(push.change_codec(true), None);
+    assert_eq!(push.encoding.bitrate(push.hevc), 4_250_000);
+    push.encoding.max_bitrate_h265 = Some(3_400_000);
+    assert_eq!(push.encoding.bitrate(push.hevc), 3_400_000);
+    assert_eq!(push.change_codec(true), None);
+}
+
+#[tokio::test]
+async fn encoder_reports_are_limited_and_a_failed_bitrate_update_is_nonfatal() {
+    let mut push = Push::default();
+    push.encoding.max_bitrate = 5_950_000;
+    push.encoding.max_bitrate_h265 = Some(4_760_000);
+    let mut stats = EncoderStats {
+        hevc: Some(true),
+        loss_percent: 0,
+        encoded_fps: 60,
+        sent_fps: 60,
+    };
+    push.encoder_stats(60, stats).await;
+    assert!(push.hevc);
+    assert!(push.last_report.is_none());
+    let baseline = push.last_baseline.unwrap();
+    push.encoder_stats(60, stats).await;
+    assert_eq!(push.last_baseline, Some(baseline));
+    stats.sent_fps = 30;
+    push.encoder_stats(60, stats).await;
+    let reported = push.last_report.unwrap();
+    stats.loss_percent = 2;
+    stats.sent_fps = 60;
+    push.encoder_stats(60, stats).await;
+    assert_eq!(push.last_report, Some(reported));
+    stats.loss_percent = 0;
+    push.encoder_stats(60, stats).await;
+    assert!(push.last_baseline.unwrap() >= reported);
+    stats.loss_percent = 2;
+    push.last_report = reported.checked_sub(Duration::from_secs(31));
+    push.encoder_stats(60, stats).await;
+    assert!(push.last_report.unwrap() >= reported);
+}
+
+#[tokio::test]
+async fn zero_output_is_logged_without_changing_the_codec_or_hiding_recovery() {
+    let mut push = Push {
+        hevc: true,
+        ..Push::default()
+    };
+    let mut stats = EncoderStats {
+        hevc: None,
+        loss_percent: 0,
+        encoded_fps: 0,
+        sent_fps: 0,
+    };
+    push.encoder_stats(60, stats).await;
+    assert!(push.hevc);
+    assert!(push.last_report.is_some());
+    assert!(push.last_baseline.is_none());
+    stats.encoded_fps = 60;
+    stats.sent_fps = 60;
+    push.encoder_stats(60, stats).await;
+    assert!(push.last_baseline.is_some());
+    assert!(push.hevc);
+}
 
 #[test]
 fn events_use_camel_case_fields() {

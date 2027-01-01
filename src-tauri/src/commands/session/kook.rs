@@ -4,8 +4,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::super::{
-    AppState, VoiceSlot, VoiceState, commit_kook_login, lock, reset, stop_share, sync_denoise_auth,
+    AppState, VoiceSlot, VoiceState, begin_kook_login, commit_kook_login, lock, reset, stop_share,
+    sync_denoise_auth,
 };
+use crate::diag::Operation;
 use crate::error::{AppError, AppResult};
 use crate::kook::api::Api;
 use crate::kook::auth::{self, QrStatus};
@@ -24,12 +26,19 @@ pub(super) async fn restore_session(state: &Mutex<AppState>) -> AppResult<Restor
     let Some(token) = auth::load_token()? else {
         return Ok(Restore::None);
     };
-    let r = Api::new(Some(token.clone()))?.me().await;
-    let mut s = lock(state)?;
+    let mut op = Operation::start("KOOK 恢复登录", "校验本地凭据并获取资料");
+    let r = Api::new(Some(token.clone()))
+        .inspect_err(|e| op.fail(e))?
+        .me()
+        .await;
+    let mut s = lock(state).inspect_err(|e| op.fail(e))?;
     let superseded = s.token.as_deref().is_some_and(|t| t != token)
         || auth::load_token()?.as_deref() != Some(token.as_str());
     match r {
-        _ if superseded => Ok(Restore::None),
+        _ if superseded => {
+            op.finish("会话已切换，忽略旧响应");
+            Ok(Restore::None)
+        }
         Ok(me) => {
             let me =
                 crate::kook::phone::profile(&me).map_err(|msg| AppError::Format(msg.into()))?;
@@ -39,17 +48,35 @@ pub(super) async fn restore_session(state: &Mutex<AppState>) -> AppResult<Restor
                 s.active_platform = Some(Platform::Kook);
             }
             sync_denoise_auth(&s);
+            op.finish("登录已恢复");
             Ok(Restore::Ready { me })
         }
         Err(AppError::Unauthorized(message)) => {
             if s.token.is_none() {
                 sync_denoise_auth(&s);
-                auth::clear_token()?;
+                op.step("清除过期凭据");
+                auth::clear_token().inspect_err(|e| op.fail(e))?;
             }
+            op.finish("凭据过期，等待重新登录");
             Ok(Restore::Expired { message })
         }
-        Err(e) => Err(e),
+        Err(e) => op.complete(Err(e)),
     }
+}
+
+pub(super) async fn login_qr_code(state: &Mutex<AppState>) -> AppResult<String> {
+    let generation = begin_kook_login(state)?;
+    let api = Api::new(None)?;
+    let content = auth::qr_code(&api).await?;
+    {
+        let mut s = lock(state)?;
+        if s.kook_login_gen == generation && s.token.is_none() {
+            s.kook_login_qr = Some(content.clone());
+            return Ok(content);
+        }
+    }
+    let _ = auth::qr_cancel(&api, &content).await;
+    Err(AppError::Cancelled)
 }
 
 pub(super) async fn finish_qr_poll_with<F, Fut, S>(
@@ -67,12 +94,20 @@ where
 {
     match (status, token) {
         (QrStatus::Confirmed { .. }, Some(token)) => {
+            let mut op = Operation::start("KOOK 扫码确认", "获取个人资料");
             let me = match fetch_me(token.clone()).await {
                 Ok(me) => me,
-                Err(e @ AppError::Unauthorized(_)) => return Err(e),
-                Err(_) => fetch_me(token.clone()).await?,
+                Err(e @ AppError::Unauthorized(_)) => return op.complete(Err(e)),
+                Err(e) => {
+                    op.fail(&e);
+                    op.step("重试获取个人资料");
+                    fetch_me(token.clone()).await.inspect_err(|e| op.fail(e))?
+                }
             };
-            let me = commit_kook_login(state, generation, token, &me, save_token)?;
+            op.step("保存登录凭据");
+            let me = commit_kook_login(state, generation, token, &me, save_token)
+                .inspect_err(|e| op.fail(e))?;
+            op.finish("登录完成");
             Ok(QrStatus::Confirmed { me: Some(me) })
         }
         (QrStatus::Confirmed { .. }, None) => Err(AppError::Format("登录响应缺少凭据".into())),
@@ -90,7 +125,6 @@ pub(super) async fn login_qr_poll(content: String, state: &Mutex<AppState>) -> A
     };
     let (status, token) = auth::qr_poll(&Api::new(None)?, &content).await?;
     if matches!(status, QrStatus::Confirmed { .. }) {
-        // Polling may finish after the user has already left the QR tab.
         let mut s = lock(state)?;
         if s.kook_login_gen != generation || s.kook_login_qr.as_ref() != Some(&content) {
             return Err(AppError::Cancelled);

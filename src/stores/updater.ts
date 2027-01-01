@@ -180,7 +180,7 @@ export async function checkOnStartup(): Promise<void> {
         error: null,
       });
     }
-  } catch (e) {
+  } catch {
     if (seq === stateSeq && !updater.bootOverlay && updater.phase === "checking") {
       stateSeq += 1;
       setUpdater({
@@ -188,7 +188,6 @@ export async function checkOnStartup(): Promise<void> {
         error: null,
       });
     }
-    logUiAnomaly("updater:startup", `启动检查更新失败：${errorText(e)}`);
   } finally {
     startupInFlight = false;
   }
@@ -229,8 +228,8 @@ export async function checkInBackground(): Promise<void> {
         error: null,
       });
     }
-  } catch (e) {
-    logUiAnomaly("updater:background", `后台检查更新失败：${errorText(e)}`);
+  } catch {
+    return;
   } finally {
     backgroundInFlight = false;
   }

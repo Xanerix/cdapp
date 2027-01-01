@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -15,7 +14,6 @@ use super::viewers::{
 use super::{Control, Request, StateSink, Volume, WatchState};
 use crate::error::{AppError, AppResult};
 
-const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RESUMES: u32 = 3;
 
 #[allow(clippy::too_many_arguments)]
@@ -30,6 +28,7 @@ pub(super) async fn run(
     voice: super::super::push::VoiceEnded,
     mut rebuilt: super::super::push::Rebuilt,
     mut player: Option<super::player::Player>,
+    op: &mut crate::diag::Operation,
 ) -> AppResult<()> {
     use futures_util::FutureExt;
     let mut voice = voice.fuse();
@@ -51,17 +50,23 @@ pub(super) async fn run(
                 &mut held,
                 &mut leave_payload,
                 player.take(),
+                op,
             ),
         )
         .await;
+        if let Err(e) = &r
+            && !matches!(e, AppError::Cancelled)
+        {
+            op.fail(e);
+        }
         retire_watch(&mut held, &mut leave_payload).await;
         let Err(e) = r else { return Ok(()) };
         if matches!(e, AppError::Cancelled) {
             return Ok(());
         }
         let go = resumes
-            .recover(e, &mut rebuilt, &mut voice, &mut stop, |e, n| {
-                log::warn!("语音重建期间观看中断：{e}；等待语音恢复后重新观看 {n}/{MAX_RESUMES}");
+            .recover(e, &mut rebuilt, &mut voice, &mut stop, |_, n| {
+                log::warn!("{op} 等待语音恢复后重新观看 {n}/{MAX_RESUMES}");
                 state(WatchState::Waiting);
                 if !req.own() {
                     state(WatchState::Viewers {
@@ -89,17 +94,20 @@ async fn watch_once(
     held: &mut Option<Watch>,
     leave_payload: &mut Option<Vec<u8>>,
     player: Option<super::player::Player>,
+    op: &mut crate::diag::Operation,
 ) -> AppResult<()> {
     let own = req.own();
     let mut cred = if own {
         None
     } else {
+        op.step("申请观看凭据");
         let c = super::super::push::until_voice_ends(
             voice,
             signaling.start_watch(&req.channel_id, &req.liver),
         )
         .await?;
-        if c.vendor == Vendor::Agora {
+        if c.vendor == Vendor::Agora && !super::super::agora_sdk::ready() {
+            op.step("加载声网观看组件");
             super::super::push::until_voice_ends(voice, async {
                 super::super::agora_sdk::sync().await;
                 Ok(())
@@ -120,18 +128,13 @@ async fn watch_once(
     {
         super::super::push::until_voice_ends(
             voice,
-            player.receive(req, grant, state, volume, control, signaling),
+            player.receive(req, grant, state, volume, control, signaling, op),
         )
         .await?;
-        log::info!("切回火山原生屏幕共享接收");
+        op.step("切回火山原生接收");
     }
     let mut resolver = ViewerResolver::default();
     let mut viewers = WatchViewers::new(signaling.as_ref(), req, cred.as_ref());
-    if own {
-        log::info!("观看自己的屏幕共享：{vendor:?}");
-    } else {
-        log::info!("观看厂商：{vendor:?}");
-    }
     let (need_key_tx, mut need_key) = mpsc::unbounded_channel();
     let replay = own && vendor == Vendor::Volc;
     let remote_agora = !own && vendor == Vendor::Agora;
@@ -150,7 +153,17 @@ async fn watch_once(
     };
     let r = req.clone();
     let level = volume.load(std::sync::atomic::Ordering::Relaxed);
-    let start = super::super::start::native(move || {
+    let agora_china = vendor == Vendor::Agora
+        && !own
+        && signaling.agora_region() == crate::share::region::Region::China;
+    op.step("等待原生任务队列");
+    let start = move |progress: mpsc::UnboundedSender<&'static str>| {
+        let _ = progress.send(match (own, vendor, agora_china) {
+            (true, _, _) => "连接本机预览",
+            (_, Vendor::Volc, _) => "初始化火山并入房",
+            (_, Vendor::Agora, true) => "初始化声网大陆并入房",
+            (_, Vendor::Agora, false) => "初始化声网自动接入并入房",
+        });
         let sink = WatchSink {
             event: Box::new(on_event),
             frame: Box::new(on_frame),
@@ -165,6 +178,7 @@ async fn watch_once(
             vendor,
             &WatchParams {
                 app_id: &v.app_id,
+                agora_china,
                 room: &v.channel_name,
                 uid: rtc_uid,
                 token: &v.token,
@@ -174,13 +188,14 @@ async fn watch_once(
             sink,
         )
         .map_err(|e| AppError::Other(e.to_string()))
-    });
-    let watch = super::super::push::until_voice_ends(voice, start).await?;
-    *held = Some(watch);
-
-    let result = async {
-        let deadline = tokio::time::sleep(JOIN_TIMEOUT);
-        tokio::pin!(deadline);
+    };
+    let ready = tokio::sync::Notify::new();
+    let watch = async {
+        let init = super::super::start::native_start(op, start);
+        let watch = super::super::push::until_voice_ends(voice, init).await?;
+        *held = Some(watch);
+        op.step("等待入房回调");
+        let mut first_frame = false;
         let mut joined = false;
         let mut refresh = tokio::time::interval(REFRESH_EVERY);
         refresh.tick().await;
@@ -199,13 +214,16 @@ async fn watch_once(
         loop {
             tokio::select! {
                 () = &mut *voice => return Err(AppError::Other("已退出语音频道".into())),
-                () = &mut deadline, if !joined => return Err(AppError::Other("进入分享房间超时".into())),
                 _ = refresh.tick() => renew(signaling.as_ref(), req, held).await?,
                 (list, limit) = resolver.next() => {
                     state(WatchState::Viewers { viewers: list, limit });
                 }
                 Some(id) = seen.recv() => {
                     if gate.current(id) {
+                        if !first_frame {
+                            first_frame = true;
+                            op.step(if joined { "首帧已送达，持续接收" } else { "首帧已送达，等待入房回调" });
+                        }
                         subscribed = true;
                         if !paused {
                             state(WatchState::Playing);
@@ -314,7 +332,8 @@ async fn watch_once(
                         }
                         if !joined {
                             joined = true;
-                            log::info!("已进入分享房间");
+                            ready.notify_one();
+                            op.step(if first_frame { "持续接收" } else if subscribed || own { "等待画面首帧" } else { "等待分享者发布画面" });
                             show_ready();
                         }
                         on_watch_room_ready(
@@ -347,7 +366,7 @@ async fn watch_once(
                             return Err(AppError::Other(format!("分享连接已断开：{code}")));
                         }
                     }
-                    Some(WatchEvent::RoomState(_)) => {}
+                    Some(WatchEvent::RoomState(_) | WatchEvent::Volume { raw: 0, .. }) => {}
                     Some(WatchEvent::Reconnecting) => {
                         subscribed = false;
                         if joined && !paused {
@@ -356,6 +375,9 @@ async fn watch_once(
                     }
                     Some(WatchEvent::Published) => {
                         subscribed = true;
+                        if !first_frame && joined {
+                            op.step(if remote_agora { "等待画面首帧" } else { "订阅屏幕流" });
+                        }
                         if remote_agora {
                             if !paused {
                                 show_ready();
@@ -365,7 +387,7 @@ async fn watch_once(
                         }
                         gate.need_key();
                         call(held, Watch::subscribe).await?;
-                        log::info!("分享者发布屏幕流，已订阅");
+                        if !first_frame && joined { op.step("等待画面首帧"); }
                         state(WatchState::Playing);
                         let res = request_key(held, &mut last_key, Why::Subscribed).await;
                         on_rejoin_outcome(
@@ -418,9 +440,6 @@ async fn watch_once(
                     Some(WatchEvent::Stats { kbps, width, height, stalls }) => {
                         state(WatchState::Stats { kbps, width, height, stalls });
                     }
-                    Some(WatchEvent::Volume { raw: 0, volume, why }) => {
-                        log::info!("已应用屏幕共享音量 {volume}：{why}");
-                    }
                     Some(WatchEvent::Volume { raw, volume, why }) => {
                         log::warn!("应用屏幕共享音量 {volume} 失败：{raw}，{why}");
                     }
@@ -446,15 +465,14 @@ async fn watch_once(
                         }
                     }
                     Some(WatchEvent::Ended) => {
-                        log::info!("屏幕共享已停止，结束观看自己");
                         return Ok(());
                     }
                     None => return Err(AppError::Other("观看已结束".into())),
                 },
             }
         }
-    }
-    .await;
+    };
+    let result = super::super::start::startup(watch, ready.notified(), "进入分享房间超时").await;
     drop(forward);
     result
 }

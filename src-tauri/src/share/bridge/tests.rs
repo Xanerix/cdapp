@@ -13,6 +13,7 @@ fn simulcast_respects_source_size_fps_and_bitrate_limits() {
 
     let mut encoding = LiveEncoding {
         max_bitrate: 5_950_000,
+        max_bitrate_h265: Some(4_760_000),
         simulcast: Simulcast::Auto {
             resolution: 720,
             frame_rate: 60,
@@ -59,10 +60,29 @@ fn maps_return_codes() {
     assert_eq!(check(ERR_LOAD, 126), Err(BridgeError::Load(126)));
     assert_eq!(check(ERR_JOIN, -1000), Err(BridgeError::Join(-1000)));
     assert_eq!(check(-99, 0), Err(BridgeError::Unknown(-99)));
+    assert_eq!(check(-19, 0), Err(BridgeError::CaptureTimeout));
 }
 
 #[test]
 fn maps_events() {
+    assert_eq!(
+        event(11, 1, 5, 58, 56),
+        Some(Event::Encoder(super::EncoderStats {
+            hevc: Some(true),
+            loss_percent: 5,
+            encoded_fps: 58,
+            sent_fps: 56
+        }))
+    );
+    assert_eq!(
+        event(11, -1, 3, 0, 0),
+        Some(Event::Encoder(super::EncoderStats {
+            hevc: None,
+            loss_percent: 3,
+            encoded_fps: 0,
+            sent_fps: 0
+        }))
+    );
     assert_eq!(event(1, 0, 0, 0, 0), Some(Event::RoomState(0)));
     assert_eq!(
         event(2, 1920, 1080, 0, 0),
@@ -77,7 +97,26 @@ fn maps_events() {
     assert_eq!(event(9, 0, 0, 0, 0), Some(Event::Paused(false)));
     assert_eq!(event(10, 0, 0, 0, 0), None);
     assert_eq!(event(10, 1, 0, 0, 0), None);
+    for kind in 12..=16 {
+        assert_eq!(event(kind, 1, 0, 0, 0), None);
+    }
+    assert_eq!(event(16, 0, 30, 0, 30), None);
     assert_eq!(event(99, 0, 0, 0, 0), None);
+}
+
+#[test]
+fn capture_logs_keep_the_first_sample_rate_changes_long_gaps_and_recovery() {
+    use super::live::capture_level;
+    use log::Level::{Debug, Info};
+    let base = std::sync::atomic::AtomicI32::new(-1);
+    assert_eq!(capture_level(&base, 60, 20), Info);
+    assert_eq!(capture_level(&base, 59, 23), Debug);
+    assert_eq!(capture_level(&base, 50, 38), Info);
+    assert_eq!(capture_level(&base, 50, 100), Info);
+    assert_eq!(capture_level(&base, 50, 30), Info);
+    assert_eq!(capture_level(&base, 50, 29), Debug);
+    assert_eq!(capture_level(&base, 0, 25), Info);
+    assert_eq!(capture_level(&base, 0, 27), Debug);
 }
 
 #[test]

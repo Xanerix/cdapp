@@ -72,9 +72,8 @@ pub(super) fn open(fixed: &Path, default_root: &Path, legacy: &Path) -> Storage 
 }
 
 fn read_location(fixed: &Path) -> Location {
-    fs::read(fixed.join(LOCATION))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+    super::read_bytes(&fixed.join(LOCATION), LOCATION)
+        .and_then(|bytes| super::parse_config(LOCATION, &bytes))
         .unwrap_or_default()
 }
 

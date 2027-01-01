@@ -160,7 +160,8 @@ mod desktop_tests {
 
     use tauri_plugin_updater::Error as UpdaterError;
 
-    use super::super::desktop::{format_error_chain, is_retryable_error};
+    use super::super::desktop::is_retryable_error;
+    use crate::diag::format_error_chain;
 
     #[derive(Debug)]
     struct TestErr {

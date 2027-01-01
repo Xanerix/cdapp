@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -32,13 +31,8 @@ fn account_file(user: &str) -> AppResult<PathBuf> {
 }
 
 fn read_account(path: &Path) -> Map<String, Value> {
-    fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| match v {
-            Value::Object(m) => Some(m),
-            _ => None,
-        })
+    super::read_bytes(path, "账号设置")
+        .and_then(|bytes| super::parse_config("账号设置", &bytes))
         .unwrap_or_default()
 }
 

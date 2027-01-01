@@ -19,6 +19,7 @@ pub mod storage;
 mod theme;
 pub mod updater;
 pub mod voice;
+mod websocket;
 mod window_state;
 #[cfg(windows)]
 mod winfocus;
@@ -53,10 +54,19 @@ fn data_dir_arg() -> Option<std::path::PathBuf> {
     }
 }
 
-fn log_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+fn log_plugin<R: tauri::Runtime>(
+    data_dir: Option<&std::path::Path>,
+) -> tauri::plugin::TauriPlugin<R> {
     use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
     let level = diag::resolved_log_level();
-    let mut targets = vec![Target::new(TargetKind::LogDir { file_name: None })];
+    let file = match data_dir {
+        Some(dir) if cfg!(debug_assertions) => TargetKind::Folder {
+            path: dir.join("logs"),
+            file_name: None,
+        },
+        _ => TargetKind::LogDir { file_name: None },
+    };
+    let mut targets = vec![Target::new(file)];
     if cfg!(debug_assertions) {
         targets.push(Target::new(TargetKind::Stdout));
     }
@@ -65,12 +75,38 @@ fn log_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .level(log::LevelFilter::Warn)
         .level_for("cdapp_lib", level)
         .level_for("app", level)
+        .level_for(
+            "tauri_plugin_updater::updater",
+            if cfg!(windows) && level <= log::LevelFilter::Info {
+                log::LevelFilter::Off
+            } else {
+                log::LevelFilter::Error
+            },
+        )
         .level_for("webrtc::peer_connection::driver", log::LevelFilter::Off)
         .level_for("rtc_mdns", log::LevelFilter::Off)
         .level_for("rtc_dtls::config", log::LevelFilter::Error)
         .max_file_size(2_000_000)
         .rotation_strategy(RotationStrategy::KeepSome(5))
         .timezone_strategy(TimezoneStrategy::UseLocal)
+        .format(|out, message, record| {
+            let now = TimezoneStrategy::UseLocal.get_now();
+            let target = record
+                .target()
+                .strip_prefix("cdapp_lib::")
+                .unwrap_or(record.target());
+            let clean = diag::sanitize_text(&message.to_string());
+            out.finish(format_args!(
+                "[{}][{:02}:{:02}:{:02}.{:03}][{}][{}] {clean}",
+                now.date(),
+                now.hour(),
+                now.minute(),
+                now.second(),
+                now.millisecond(),
+                record.level(),
+                target
+            ));
+        })
         .build()
 }
 
@@ -93,9 +129,10 @@ fn prevent_default<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 /// 应用初始化失败时触发。
 #[allow(clippy::too_many_lines)]
 pub fn run() {
+    let cli_dir = data_dir_arg();
     let builder = kook::captcha_window::protocol(tauri::Builder::default());
     let builder = oopz::captcha::protocol(kook::emoji_cache::protocol(builder))
-        .plugin(log_plugin())
+        .plugin(log_plugin(cli_dir.as_deref()))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(prevent_default());
@@ -113,20 +150,25 @@ pub fn run() {
             }
         });
     builder
-        .setup(|app| {
+        .setup(move |app| {
             use tauri::Manager;
-            let cli_dir = data_dir_arg();
+            diag::install_panic_log();
+            let mut startup = diag::Operation::start("启动", "初始化数据目录");
             let has_cli_dir = cli_dir.is_some();
             if let Some(dir) = cli_dir {
                 let fixed = dir.join("fixed");
                 storage::init(&fixed, &dir.join("data"), &fixed);
             } else {
-                let config = app.path().app_config_dir()?;
-                let data = app.path().app_data_dir()?;
+                let config = app
+                    .path()
+                    .app_config_dir()
+                    .inspect_err(|e| startup.fail(e))?;
+                let data = app.path().app_data_dir().inspect_err(|e| startup.fail(e))?;
                 // TEMPORARY (0.1.0): remove in next revision along with storage/legacy_id.rs
                 storage::migrate_legacy_identifier(&config, &data);
                 storage::init(&config, &data, &data);
             }
+            startup.step("加载主题和音频设置");
             theme::init(app.handle());
             diag::env::log_startup_env(app.handle(), has_cli_dir);
             activity::init(app.handle());
@@ -149,11 +191,12 @@ pub fn run() {
                     "audio://devices",
                     serde_json::json!({ "input": input, "output": output }),
                 ) {
-                    log::warn!("事件广播失败：{e}");
+                    log::warn!("发送音频设备变更事件失败：{e}");
                 }
             });
             #[cfg(all(target_os = "macos", debug_assertions))]
             devshot::init(app.handle());
+            startup.step("初始化窗口和快捷键");
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(windows)]
                 winfocus::init(&window);
@@ -167,7 +210,6 @@ pub fn run() {
                 }
                 for action in hotkey::HELD {
                     handlers.on(action, |app, action, down| {
-                        log::info!("按键说话快捷键{}", if down { "按下" } else { "松开" });
                         if !down {
                             commands::close_talk(app);
                         }
@@ -176,6 +218,7 @@ pub fn run() {
                 }
                 hotkey::init(app.handle(), handlers);
             }
+            startup.finish("主窗口已初始化");
             Ok(())
         })
         .manage(Mutex::new(AppState::default()))
@@ -214,6 +257,8 @@ pub fn run() {
             commands::sayings,
             commands::sound_sync,
             commands::denoise_sync,
+            commands::kook_agora_region,
+            commands::set_kook_agora_region,
             commands::share_sdk_sync,
             commands::share_telemetry,
             #[cfg(windows)]

@@ -1,5 +1,5 @@
 import { createStore } from "solid-js/store";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "../lib/api/events";
 import { api, errorText, type Platform, type ShareEvent, type ShareSource, type ShareViewer } from "../lib/api";
 import { readAccount, writeAccount } from "../lib/accountState";
 import { report } from "./session/state";

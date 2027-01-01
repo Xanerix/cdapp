@@ -16,7 +16,6 @@ use crate::audio::mic::{MicAction, MicCtl};
 use crate::audio::mixer::{Mixer, Throttle};
 use crate::audio::output::{OutputEvent, Playback};
 use crate::oopz::cache::OopzVoiceBusEvent;
-use crate::share::bridge::BridgeError;
 use crate::share::bridge::agora::{Voice as AgoraVoice, VoiceEvent as AgoraEvent};
 use crate::voice::{
     Ctl, EndReason, Lost, Outcome, Peer, Phase, Prefs, Sink, VoiceEvent, health, output_event,
@@ -82,14 +81,16 @@ impl<'a> ConnectedSession<'a> {
         self.mic_ctl.muted() || self.server_disabled
     }
 
-    pub(super) fn send_voice_state(&self) -> Result<(), BridgeError> {
+    pub(super) fn send_voice_state(&self) {
         let ds = encode_data_stream_msg(
             &self.ctx.self_uid,
             self.pid_num,
             self.effective_mute(),
             self.deafened,
         );
-        self.voice.send_data(&ds)
+        if let Err(e) = self.voice.send_data(&ds) {
+            log::warn!("OOPZ 广播麦克风和耳机状态失败：{e}");
+        }
     }
 
     pub(super) fn ensure_playback(&mut self) {
@@ -233,12 +234,6 @@ impl<'a> ConnectedSession<'a> {
         let actions = session
             .mic_ctl
             .on_connected(!session.server_disabled, false);
-        log::info!(
-            "OOPZ MicCtl::on_connected say={} muted={} running={} actions={actions:?}",
-            !session.server_disabled,
-            session.mic_ctl.muted(),
-            session.mic_ctl.running()
-        );
         let _ = session.apply_mic(actions).await;
         if session.deafened {
             sink(output_event(true, false, None, None));
@@ -258,18 +253,13 @@ impl<'a> ConnectedSession<'a> {
 
     fn emit_initial_connected(&self, initial_peers: &[Peer]) {
         let eff_mute = self.effective_mute();
-        let mute_rc = self.voice.set_mic_mute(eff_mute);
-        let deaf_rc = self.voice.set_deafen(self.deafened);
-        let ds_rc = self.send_voice_state();
-        log::info!(
-            "OOPZ 初始媒体状态 effective_mute={eff_mute} mic_muted={} server_disabled={} deafened={} set_mic_mute={:?} set_deafen={:?} send_data={:?}",
-            self.mic_ctl.muted(),
-            self.server_disabled,
-            self.deafened,
-            mute_rc.as_ref().err(),
-            deaf_rc.as_ref().err(),
-            ds_rc.as_ref().err()
-        );
+        if let Err(e) = self.voice.set_mic_mute(eff_mute) {
+            log::warn!("OOPZ 初始化麦克风开关失败：{e}");
+        }
+        if let Err(e) = self.voice.set_deafen(self.deafened) {
+            log::warn!("OOPZ 初始化耳机开关失败：{e}");
+        }
+        self.send_voice_state();
         let me_peer = Peer {
             id: self.ctx.self_uid.clone(),
             name: self.ctx.self_name.clone(),

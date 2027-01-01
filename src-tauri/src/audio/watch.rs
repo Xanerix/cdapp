@@ -23,15 +23,6 @@ fn changed<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if a != b)
 }
 
-fn names<'a>(v: Option<impl Iterator<Item = (&'a str, bool)>>) -> String {
-    v.map(|it| {
-        it.map(|(n, d)| if d { format!("{n}*") } else { n.to_owned() })
-            .collect::<Vec<_>>()
-            .join("、")
-    })
-    .unwrap_or_default()
-}
-
 #[must_use]
 pub fn diff(old: &Snapshot, new: &Snapshot) -> (bool, bool) {
     (
@@ -50,19 +41,7 @@ pub fn start(on_change: impl Fn(bool, bool) + Send + 'static) {
                 let now = snapshot();
                 let (i, o) = diff(&last, &now);
                 if i || o {
-                    log::info!(
-                        "音频设备变化：输入 [{}]，输出 [{}]",
-                        names(
-                            now.inputs
-                                .as_ref()
-                                .map(|v| v.iter().map(|d| (d.name.as_str(), d.default)))
-                        ),
-                        names(
-                            now.outputs
-                                .as_ref()
-                                .map(|v| v.iter().map(|d| (d.name.as_str(), d.default)))
-                        ),
-                    );
+                    log::info!("音频设备变更，输入={i} 输出={o}");
                     on_change(i, o);
                 }
                 if now.inputs.is_some() {

@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use super::super::{AppState, VoiceState, lock, stop_oopz_gateway, stop_share, sync_denoise_auth};
 use super::kook::take_platform_voice_on_logout;
+use crate::diag::Operation;
 use crate::error::{AppError, AppResult};
 use crate::oopz::api::{DEFAULT_HOST, OopzApi, OopzLoginResult, OopzProfile};
 use crate::oopz::auth::{OopzCredential, OopzSession, RestoreOutcome};
@@ -92,14 +93,17 @@ where
     match fetch_detail().await {
         Ok(profile) => Ok(profile),
         Err(AppError::Unauthorized(m)) => Err(AppError::Unauthorized(m)),
-        Err(_) => match fetch_detail().await {
-            Ok(profile) => Ok(profile),
-            Err(AppError::Unauthorized(m)) => Err(AppError::Unauthorized(m)),
-            Err(e) => {
-                log::warn!("获取 OOPZ 用户信息失败，使用基础信息继续：{e}");
-                Ok(minimal_oopz_profile(uid))
+        Err(e) => {
+            log::warn!("OOPZ 首次获取个人资料失败，准备重试：{e}");
+            match fetch_detail().await {
+                Ok(profile) => Ok(profile),
+                Err(AppError::Unauthorized(m)) => Err(AppError::Unauthorized(m)),
+                Err(e) => {
+                    log::warn!("获取 OOPZ 用户信息失败，使用基础信息继续：{e}");
+                    Ok(minimal_oopz_profile(uid))
+                }
             }
-        },
+        }
     }
 }
 
@@ -107,7 +111,9 @@ async fn complete_oopz_login(
     state: &Mutex<AppState>,
     device_id: String,
     login: OopzLoginResult,
+    mut op: Operation,
 ) -> AppResult<OopzProfile> {
+    op.step("获取个人资料");
     let cred = OopzCredential {
         uid: login.uid,
         signature: login.signature,
@@ -121,20 +127,24 @@ async fn complete_oopz_login(
         cred.signature.clone(),
         cred.device_id.clone(),
     )?;
-    let profile = resolve_oopz_profile_with(&cred.uid, || authed.self_detail(&cred.uid)).await?;
+    let profile = resolve_oopz_profile_with(&cred.uid, || authed.self_detail(&cred.uid))
+        .await
+        .inspect_err(|e| op.fail(e))?;
+    op.step("保存登录凭据");
     let mut s = lock(state)?;
-    crate::oopz::auth::save(&cred)?;
+    crate::oopz::auth::save(&cred).inspect_err(|e| op.fail(e))?;
     s.oopz_device_id = Some(cred.device_id.clone());
     s.oopz_gen = s.oopz_gen.wrapping_add(1);
     s.oopz = Some(OopzSession { cred });
     s.active_platform = Some(Platform::Oopz);
     sync_denoise_auth(&s);
+    op.finish("登录完成");
     Ok(profile)
 }
 
 static OOPZ_RESTORE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
-pub(super) async fn oopz_restore_serialized<L, S, C, R, Fut>(
+pub(super) async fn oopz_restore_serialized<L, S, C, R>(
     restore_lock: &tokio::sync::Mutex<()>,
     state: &Mutex<AppState>,
     load_disk: L,
@@ -146,14 +156,13 @@ where
     L: Fn() -> AppResult<Option<OopzCredential>>,
     S: FnOnce(&OopzCredential) -> AppResult<()>,
     C: FnOnce() -> AppResult<()>,
-    R: FnOnce(OopzCredential) -> Fut,
-    Fut: Future<Output = RestoreOutcome>,
+    R: AsyncFnOnce(OopzCredential, &mut Operation) -> RestoreOutcome,
 {
     let _guard = restore_lock.lock().await;
     oopz_restore_with(state, load_disk, save_disk, clear_disk, run_restore).await
 }
 
-pub(super) async fn oopz_restore_with<L, S, C, R, Fut>(
+pub(super) async fn oopz_restore_with<L, S, C, R>(
     state: &Mutex<AppState>,
     load_disk: L,
     save_disk: S,
@@ -164,24 +173,29 @@ where
     L: Fn() -> AppResult<Option<OopzCredential>>,
     S: FnOnce(&OopzCredential) -> AppResult<()>,
     C: FnOnce() -> AppResult<()>,
-    R: FnOnce(OopzCredential) -> Fut,
-    Fut: Future<Output = RestoreOutcome>,
+    R: AsyncFnOnce(OopzCredential, &mut Operation) -> RestoreOutcome,
 {
     let Some(cred) = load_disk()? else {
         return Ok(OopzRestore::None);
     };
     let start_gen = lock(state)?.oopz_gen;
-    let outcome = run_restore(cred.clone()).await;
+    let mut op = Operation::start("OOPZ 恢复登录", "检查凭据有效期");
+    let outcome = run_restore(cred.clone(), &mut op).await;
     let mut s = lock(state)?;
     let disk = load_disk()?;
     let superseded = s.oopz_gen != start_gen
         || s.oopz.as_ref().is_some_and(|cur| cur.cred != cred)
         || disk.as_ref() != Some(&cred);
     if superseded {
+        op.finish("会话已切换，忽略旧响应");
         return Ok(OopzRestore::None);
     }
     if let Some(ref updated) = outcome.refreshed {
-        save_disk(updated)?;
+        if let Err(e) = &outcome.result {
+            op.fail(e);
+        }
+        op.step("保存续期凭据");
+        save_disk(updated).inspect_err(|e| op.fail(e))?;
     }
     match outcome.result {
         Ok((updated, profile)) => {
@@ -192,6 +206,7 @@ where
                 s.active_platform = Some(Platform::Oopz);
             }
             sync_denoise_auth(&s);
+            op.finish("登录已恢复");
             Ok(OopzRestore::Ready { me: profile })
         }
         Err(AppError::Unauthorized(message)) => {
@@ -199,11 +214,17 @@ where
                 s.oopz_device_id = None;
                 s.oopz_gen = s.oopz_gen.wrapping_add(1);
                 sync_denoise_auth(&s);
-                clear_disk()?;
+                op.step("清除过期凭据");
+                clear_disk().inspect_err(|e| op.fail(e))?;
             }
+            op.finish("凭据过期，等待重新登录");
             Ok(OopzRestore::Expired { message })
         }
-        Err(e) => Err(e),
+        Err(e) if outcome.refreshed.is_some() => {
+            op.finish("凭据已保存，登录未恢复");
+            Err(e)
+        }
+        Err(e) => op.complete(Err(e)),
     }
 }
 
@@ -215,7 +236,7 @@ pub(super) async fn restore_session(state: &Mutex<AppState>) -> AppResult<OopzRe
         crate::oopz::auth::load,
         crate::oopz::auth::save,
         crate::oopz::auth::clear,
-        |cred| async move { crate::oopz::auth::restore(&cred).await },
+        crate::oopz::auth::restore,
     )
     .await
 }
@@ -228,11 +249,18 @@ pub(super) async fn send_sms(
     captcha: &OopzCaptchaState,
 ) -> AppResult<()> {
     let (phone, country_code) = validate_phone(&phone, &country_code)?;
-    let ticket = crate::oopz::captcha::verify(app, captcha).await?;
+    let mut op = Operation::start("OOPZ 短信", "等待人机验证");
+    let ticket = match crate::oopz::captcha::verify(app, captcha).await {
+        Ok(ticket) => ticket,
+        Err(e) => return op.complete(Err(e)),
+    };
+    op.step("请求验证码");
     let device_id = shared_oopz_device_id(state)?;
     let api = OopzApi::new_anon(None, device_id)?;
-    api.send_sms_code(&phone, &country_code, &ticket.ticket, &ticket.rand_str)
-        .await
+    op.complete(
+        api.send_sms_code(&phone, &country_code, &ticket.ticket, &ticket.rand_str)
+            .await,
+    )
 }
 
 pub(super) async fn login_sms(
@@ -248,8 +276,12 @@ pub(super) async fn login_sms(
     }
     let device_id = shared_oopz_device_id(state)?;
     let api = OopzApi::new_anon(None, device_id.clone())?;
-    let login = api.login_sms(&phone, &country_code, code).await?;
-    complete_oopz_login(state, device_id, login).await
+    let op = Operation::start("OOPZ 登录", "验证短信验证码");
+    let login = api
+        .login_sms(&phone, &country_code, code)
+        .await
+        .inspect_err(|e| op.fail(e))?;
+    complete_oopz_login(state, device_id, login, op).await
 }
 
 pub(super) async fn login_password(
@@ -270,8 +302,12 @@ pub(super) async fn login_password(
     }
     let device_id = shared_oopz_device_id(state)?;
     let api = OopzApi::new_anon(None, device_id.clone())?;
-    let login = api.login_password(&phone, &country_code, &password).await?;
-    complete_oopz_login(state, device_id, login).await
+    let op = Operation::start("OOPZ 登录", "验证账号密码");
+    let login = api
+        .login_password(&phone, &country_code, &password)
+        .await
+        .inspect_err(|e| op.fail(e))?;
+    complete_oopz_login(state, device_id, login, op).await
 }
 
 pub(super) fn set_active_platform(platform: Platform, state: &Mutex<AppState>) -> AppResult<()> {

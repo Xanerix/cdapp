@@ -175,6 +175,8 @@ export type MessageCtx = {
   platform?: Platform; guildId?: string; channelId?: string;
   rawTimestamp?: string; anchorId?: string; targetId?: string;
 };
+export type AgoraRegion = "auto" | "china";
+export type AgoraRegionPreference = { region: AgoraRegion | null; system: AgoraRegion };
 export type ShareTelemetry = {
   pushing: boolean; watching: boolean; voiceActive: boolean; voiceUid: number;
   voiceRttMs: number; voiceTxKbps: number; voiceRxKbps: number;
@@ -262,6 +264,8 @@ export const api = {
   soundSync: (progress: Channel<{ done: number; total: number }>) =>
     invoke<{ total: number; downloaded: number; failed: number }>("sound_sync", { progress }),
   denoiseSync: () => invoke<void>("denoise_sync"),
+  kookAgoraRegion: () => invoke<AgoraRegionPreference>("kook_agora_region"),
+  setKookAgoraRegion: (region: AgoraRegion | null) => invoke<AgoraRegionPreference>("set_kook_agora_region", { region }),
   shareSdkSync: (platform?: Platform) => invokePlatform<ShareSdk>(platform, "share_sdk_sync"),
   shareTelemetry: () => invoke<ShareTelemetry>("share_telemetry"),
   sharePreviewOpen: () => invoke<void>("share_preview_open"),
@@ -374,7 +378,6 @@ export const api = {
   gatewayStart: (platform?: Platform) => invokePlatform<void>(platform, "gateway_start"),
   gatewayReconnect: (platform?: Platform) => invokePlatform<void>(platform, "gateway_reconnect"),
   gatewayStop: (platform?: Platform) => invokePlatform<void>(platform, "gateway_stop"),
-  clientLog: (level: "error" | "warn" | "info" | "debug", message: string) => rawInvoke<void>("client_log", { level, message }),
   voiceJoin: (
     channelId: string,
     request: number,

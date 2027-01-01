@@ -232,8 +232,8 @@ IVideoEncodedFrameObserver* encoded_observer() { return &g_encoded; }
 
 }
 
-extern "C" int32_t agora_watch_start(const volc_watch* w, volc_event_fn cb, volc_frame_fn frame, share_peer_fn peer_cb,
-                                     agora_voice_data_fn data_cb, void* user, int32_t* sdk_rc) {
+extern "C" int32_t agora_watch_start(const volc_watch* w, int32_t china, volc_event_fn cb, volc_frame_fn frame,
+                                     share_peer_fn peer_cb, agora_voice_data_fn data_cb, void* user, int32_t* sdk_rc) {
     int32_t rc = SHARE_OK;
     int raw = 0;
     AcquireSRWLockExclusive(&agora_internal::g_lock);
@@ -248,7 +248,7 @@ extern "C" int32_t agora_watch_start(const volc_watch* w, volc_event_fn cb, volc
         agora_internal::copy_str(g_watch_token, sizeof g_watch_token, w->token);
         agora_internal::copy_str(g_watch_channel, sizeof g_watch_channel, w->room);
         InterlockedExchange(&g_watch_volume, static_cast<LONG>(w->volume));
-        rc = agora_internal::ensure_engine(w->app_id, &raw);
+        rc = agora_internal::ensure_engine(w->app_id, &raw, china != 0);
         if (rc != SHARE_OK) {
             stop_watch();
         } else {

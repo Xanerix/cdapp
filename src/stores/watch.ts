@@ -1,10 +1,10 @@
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { Channel } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "../lib/api/events";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errorText, type ShareViewer, type WatchEvent } from "../lib/api";
-import { logWarn } from "../lib/diag";
+import { logUiAnomaly, logWarn } from "../lib/diag";
 import { PIP_EVENT, type PipMessage } from "../lib/pip";
 import { ScreenDecoder } from "../lib/screenDecoder";
 import { supportsPlayer, VolcPlayer } from "../lib/volcPlayer";
@@ -41,7 +41,7 @@ export const selfWatchable = () => share.phase === "live" && share.watchable && 
 
 export async function setShareVolume(userId: string, percent: number) {
   const v = storeShareVolume(userId, percent);
-  if (watching() && watch.userId === userId && watch.generation) await api.watchVolume(watch.generation, v).catch((e) => logWarn("调整屏幕共享音量失败", e));
+  if (watching() && watch.userId === userId && watch.generation) await api.watchVolume(watch.generation, v).catch((e) => logUiAnomaly("watch-volume", `调整屏幕共享音量失败：${errorText(e)}`));
 }
 
 export async function toggleShareMute(userId: string) {
@@ -228,7 +228,7 @@ export async function startWatch(channelId: string, userId: string) {
     });
     if (decoder !== dec) return;
     setWatch("generation", generation);
-    if (shareVolumeOf(userId) !== sent) await api.watchVolume(generation, shareVolumeOf(userId)).catch((e) => logWarn("调整屏幕共享音量失败", e));
+    if (shareVolumeOf(userId) !== sent) await api.watchVolume(generation, shareVolumeOf(userId)).catch((e) => logUiAnomaly("watch-volume", `调整屏幕共享音量失败：${errorText(e)}`));
     const buffered = early;
     early = [];
     for (const p of buffered) onWatchEvent(p);

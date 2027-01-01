@@ -161,9 +161,6 @@ impl ConnectedSession<'_> {
                 self.request_token_refresh();
             }
             AgoraEvent::ConnectionState { state, reason } => {
-                if state != 3 {
-                    log::info!("OOPZ Agora 连接状态变更 state={state} reason={reason}");
-                }
                 return on_agora_connection_state(
                     &mut self.health,
                     state,
@@ -191,9 +188,6 @@ impl ConnectedSession<'_> {
             if !peer_id.is_empty() {
                 let mic_off = ds.m.map(|v| v != 0);
                 let headset_off = ds.hm.map(|v| v != 0);
-                log::info!(
-                    "OOPZ 收到成员数据流 auid={auid} peer_id={peer_id} mic_off={mic_off:?} headset_off={headset_off:?}"
-                );
                 (self.sink)(VoiceEvent::PeerChanged {
                     patch: PeerPatch {
                         id: peer_id,
@@ -206,30 +200,15 @@ impl ConnectedSession<'_> {
         }
     }
 
-    async fn on_voice_disabled(&mut self, area: String, disable_to: i64) {
+    async fn on_voice_disabled(&mut self, disable_to: i64) {
         let next_disabled = disable_to > now_ms();
-        log::info!(
-            "OOPZ 收到禁麦控制事件 area={area} disable_to={disable_to} next_disabled={next_disabled} prev_disabled={}",
-            self.server_disabled
-        );
         if next_disabled != self.server_disabled {
             self.server_disabled = next_disabled;
+            log::info!("OOPZ 发言权限变更，禁麦={next_disabled}");
             let acts = self.mic_ctl.set_say(!self.server_disabled);
-            log::info!(
-                "OOPZ MicCtl::set_say say={} mic_muted={} running={} actions={acts:?}",
-                !self.server_disabled,
-                self.mic_ctl.muted(),
-                self.mic_ctl.running()
-            );
             let _ = self.sync_mic_change(acts, "禁麦同步").await;
             let eff_mute = self.effective_mute();
-            let ds_res = self.send_voice_state();
-            log::info!(
-                "OOPZ 禁麦状态同步完成 eff_mute={eff_mute} permission_say={} server_mute={} send_data={:?}",
-                !self.server_disabled,
-                self.server_disabled,
-                ds_res.as_ref().err()
-            );
+            self.send_voice_state();
             (self.sink)(VoiceEvent::PeerChanged {
                 patch: PeerPatch {
                     id: self.ctx.self_uid.clone(),
@@ -276,13 +255,12 @@ impl ConnectedSession<'_> {
     pub(super) async fn on_bus_event(&mut self, ev: OopzVoiceBusEvent) -> Option<Outcome> {
         match ev {
             OopzVoiceBusEvent::VoiceDisabled { area, disable_to } if area == self.ctx.area_id => {
-                self.on_voice_disabled(area, disable_to).await;
+                self.on_voice_disabled(disable_to).await;
             }
             OopzVoiceBusEvent::Kicked { area, channel }
                 if channel == self.ctx.channel_id
                     && (area.is_empty() || area == self.ctx.area_id) =>
             {
-                log::info!("OOPZ 收到踢出语音频道事件 area={area} channel={channel}");
                 return Some(Outcome::End(
                     EndReason::Kicked,
                     Some("已被移出语音频道".into()),
@@ -291,7 +269,6 @@ impl ConnectedSession<'_> {
             OopzVoiceBusEvent::Moved { area, to }
                 if area == self.ctx.area_id && to != self.ctx.channel_id =>
             {
-                log::info!("OOPZ 收到移动语音频道事件 area={area} to={to}");
                 return Some(Outcome::End(EndReason::Replaced, None));
             }
             OopzVoiceBusEvent::PeerState {
@@ -303,9 +280,6 @@ impl ConnectedSession<'_> {
                 && channel == self.ctx.channel_id
                 && uid != self.ctx.self_uid =>
             {
-                log::info!(
-                    "OOPZ 收到成员语音频道事件 area={area} channel={channel} uid={uid} joined={joined}"
-                );
                 self.on_peer_state(uid, joined);
             }
             _ => {}

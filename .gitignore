@@ -13,6 +13,8 @@ docs/
 .claude/
 /poc/
 /verify/
+*_test.py
+test_*.py
 AGENTS.md
 CLAUDE.md
 CLAUDE.local.md

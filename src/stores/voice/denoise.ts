@@ -1,4 +1,4 @@
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "../../lib/api/events";
 import { api, errorText, type DenoiseMode } from "../../lib/api";
 import { denoise, denoiseMode, setAgoraFallback, setDenoiseModeState, setDenoiseState, setMic, vt } from "./state";
 

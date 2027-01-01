@@ -144,7 +144,7 @@ export async function selectGuild(id: string) {
   pauseActiveAudio();
   const idx = session.guilds.findIndex((g) => g.id === id);
   if (idx < 0) {
-    if (id) logUiAnomaly(`nav-missing-guild:${id}`, `切换服务器目标不存在 guild=${id}`);
+    if (id) logUiAnomaly("nav-missing-guild", "切换服务器目标不存在");
     setUi({ view: id, target: NONE });
     return;
   }
@@ -228,7 +228,7 @@ export function activate(id: string): Promise<boolean> {
 export async function selectChannel(id: string) {
   const hit = channelById(id);
   if (!hit) {
-    if (id) logUiAnomaly(`nav-missing-channel:${id}`, `切换频道目标不存在 channel=${id}`);
+    if (id) logUiAnomaly("nav-missing-channel", "切换频道目标不存在");
     return;
   }
   const guild = guildById(hit.guildId);

@@ -155,6 +155,7 @@ unsafe extern "C" fn on_watch_frame(
 
 pub struct WatchParams<'a> {
     pub app_id: &'a str,
+    pub agora_china: bool,
     pub room: &'a str,
     pub uid: &'a str,
     pub token: &'a str,
@@ -206,6 +207,7 @@ impl Watch {
                 ),
                 Vendor::Agora => agora_ffi::agora_watch_start(
                     &raw const raw,
+                    i32::from(p.agora_china),
                     on_watch_event,
                     on_watch_frame,
                     Some(on_watch_peer),

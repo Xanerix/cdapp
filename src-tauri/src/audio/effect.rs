@@ -128,7 +128,7 @@ pub fn play(path: &Path, device: Option<String>, volume: f32) {
         .name("effect-out".into())
         .spawn(move || {
             if let Err(e) = run(&path, device.as_deref(), volume, &stop) {
-                log::info!("提示音播放失败 {}：{e}", path.display());
+                log::warn!("提示音播放失败：{e}");
             }
             voices().release(id);
         });
@@ -174,7 +174,7 @@ fn run(path: &Path, device: Option<&str>, volume: f32, stop: &AtomicBool) -> Res
                         frame.fill(<$t as cpal::FromSample<f32>>::from_sample_(s));
                     }
                 },
-                |e| log::info!("提示音输出错误：{e}"),
+                |e| log::warn!("提示音输出错误：{e}"),
                 Some(Duration::from_secs(5)),
             )
         }};

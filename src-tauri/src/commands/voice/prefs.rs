@@ -113,7 +113,6 @@ pub(super) async fn set_gain(percent: u16, voice: &VoiceState) -> AppResult<u16>
 pub(super) async fn set_switches(muted: bool, deafened: bool, voice: &VoiceState) -> AppResult<()> {
     let mut slot = voice.0.lock().await;
     let (prev_muted, prev_deafened) = (slot.muted, slot.deafened);
-    log::info!("语音开关设置 muted={prev_muted}->{muted} deafened={prev_deafened}->{deafened}");
     if prev_muted != muted || prev_deafened != deafened {
         slot.muted = muted;
         slot.deafened = deafened;
@@ -126,10 +125,6 @@ pub(super) async fn set_input_mode(push_to_talk: bool, voice: &VoiceState) -> Ap
     let mut slot = voice.0.lock().await;
     let prev = slot.push_to_talk;
     slot.talk.set(!push_to_talk);
-    log::info!(
-        "语音输入模式设置 prev_ptt={prev} push_to_talk={push_to_talk} talk_open={}",
-        slot.talk.open()
-    );
     if prev != push_to_talk {
         slot.push_to_talk = push_to_talk;
         slot.persist();
@@ -139,16 +134,8 @@ pub(super) async fn set_input_mode(push_to_talk: bool, voice: &VoiceState) -> Ap
 
 pub(super) async fn set_talk(open: bool, voice: &VoiceState) -> AppResult<bool> {
     let slot = voice.0.lock().await;
-    let asked = open;
     let open = open || !slot.push_to_talk;
     slot.talk.set(open);
-    log::info!(
-        "说话门 请求{} 结果{} 按键说话{} 语音{}",
-        u8::from(asked),
-        u8::from(open),
-        u8::from(slot.push_to_talk),
-        u8::from(slot.session.is_some())
-    );
     Ok(open)
 }
 

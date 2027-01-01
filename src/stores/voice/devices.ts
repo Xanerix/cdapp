@@ -1,4 +1,4 @@
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "../../lib/api/events";
 import { api, errorText } from "../../lib/api";
 import { startMicTest } from "./micTest";
 import { inputs, micTest, outputs, setInputs, setOutputs, vt, type DeviceList, type DeviceOption } from "./state";

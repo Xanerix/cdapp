@@ -122,6 +122,8 @@ fn protocol_routes_serve_strict_csp_and_static_assets() {
     assert!(body.contains(r#"data-theme="dark""#));
     assert!(body.contains(r#"href="/captcha.css""#));
     assert!(body.contains(r#"src="/captcha.js""#));
+    assert!(body.contains(r#"data-app-id="193162446""#));
+    assert!(body.contains(r#"data-callback-url="https://void.oopz.vip/""#));
     assert!(body.contains("正在加载人机验证"));
     assert!(!body.contains("<script>"));
     assert!(!body.contains("onerror="));
@@ -137,11 +139,10 @@ fn protocol_routes_serve_strict_csp_and_static_assets() {
         js_resp.headers().get("Content-Type").unwrap(),
         "application/javascript; charset=utf-8"
     );
-    let js = String::from_utf8(js_resp.body().clone()).unwrap();
-    assert!(js.contains(r#"enableDarkMode: dark ? "force" : false"#));
-    assert!(js.contains(r#"e.key === "Escape""#));
-    assert!(js.contains("https://void.oopz.vip/?ret=2"));
-    assert!(js.contains("https://turing.captcha.qcloud.com/TJCaptcha.js"));
+    assert_eq!(
+        js_resp.body().as_slice(),
+        include_bytes!("../../../../src/webviews/oopzCaptcha.js")
+    );
 
     let css_resp = serve_request("/captcha.css", false);
     assert_eq!(css_resp.status(), 200);

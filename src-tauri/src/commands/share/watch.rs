@@ -37,25 +37,7 @@ pub(super) async fn start(
     state: &Mutex<AppState>,
     voice: &VoiceState,
     watch: &WatchState,
-) -> AppResult<u64> {
-    start_inner(
-        channel_id, liver, volume, frames, player, app, state, voice, watch,
-    )
-    .await
-    .inspect_err(|e| log::warn!("观看屏幕共享失败：{e}"))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn start_inner(
-    channel_id: String,
-    liver: String,
-    volume: u16,
-    frames: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
-    player: Option<tauri::ipc::Channel<PlayerCommand>>,
-    app: AppHandle,
-    state: &Mutex<AppState>,
-    voice: &VoiceState,
-    watch: &WatchState,
+    op: &mut crate::diag::Operation,
 ) -> AppResult<u64> {
     let (platform, voice_ended, rebuilt) = {
         let slot = voice.0.lock().await;
@@ -68,6 +50,10 @@ async fn start_inner(
             None => return Err(AppError::Other("请先加入该语音频道".into())),
         }
     };
+    op.step(match platform {
+        crate::platform::Platform::Kook => "查询 KOOK 观看线路",
+        crate::platform::Platform::Oopz => "查询 OOPZ 观看线路",
+    });
     let prepared = platform.backend().prepare_watch(state, &channel_id).await?;
     let watch_vendor = prepared.vendor.or_else(|| {
         (liver == prepared.user_id)
@@ -75,10 +61,12 @@ async fn start_inner(
             .flatten()
     });
     if let Some(vendor) = watch_vendor {
+        op.step("检查观看组件");
         ensure_vendor_ready(vendor).await?;
     }
     let mut slot = watch.0.lock().await;
     if let Some(old) = slot.session.take() {
+        op.step("停止上次观看");
         old.stop().await;
     }
     slot.generation += 1;
@@ -91,7 +79,7 @@ async fn start_inner(
                 state: s,
             },
         ) {
-            log::warn!("事件广播失败：{e}");
+            log::warn!("发送共享观看事件失败：{e}");
         }
     });
     let frame_sink = Box::new(move |msg: Vec<u8>| {
@@ -99,7 +87,6 @@ async fn start_inner(
             .send(tauri::ipc::InvokeResponseBody::Raw(msg))
             .map_err(|e| e.to_string())
     });
-    log::info!("开始观看屏幕共享");
     let player = player
         .filter(|_| {
             cfg!(volc_web)
@@ -116,8 +103,8 @@ async fn start_inner(
             volume: volume.min(crate::audio::mixer::MAX_VOLUME),
         },
         generation,
-        sink,
-        (frame_sink, player),
+        (sink, frame_sink, player),
+        op.clone(),
         Box::pin(voice_ended.wait()),
         rebuilt,
     ));

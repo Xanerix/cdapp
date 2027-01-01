@@ -18,6 +18,7 @@ const ERR_AUDIO: i32 = -15;
 pub(super) const ERR_SUBSCRIBE: i32 = -16;
 const ERR_VOLUME: i32 = -17;
 const ERR_DATA_STREAM: i32 = -18;
+const ERR_CAPTURE_TIMEOUT: i32 = -19;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum BridgeError {
@@ -39,6 +40,8 @@ pub enum BridgeError {
     Encoder(i32),
     #[error("屏幕采集失败：{0}")]
     Capture(i32),
+    #[error("屏幕采集提交超时")]
+    CaptureTimeout,
     #[error("发布屏幕流失败：{0}")]
     Publish(i32),
     #[error("更换令牌失败：{0}")]
@@ -69,6 +72,7 @@ pub(super) fn check(rc: i32, extra: i32) -> Result<(), BridgeError> {
         ERR_JOIN => Err(BridgeError::Join(extra)),
         ERR_ENCODER => Err(BridgeError::Encoder(extra)),
         ERR_CAPTURE => Err(BridgeError::Capture(extra)),
+        ERR_CAPTURE_TIMEOUT => Err(BridgeError::CaptureTimeout),
         ERR_PUBLISH => Err(BridgeError::Publish(extra)),
         ERR_TOKEN => Err(BridgeError::Token(extra)),
         ERR_AUDIO => Err(BridgeError::Audio(extra)),

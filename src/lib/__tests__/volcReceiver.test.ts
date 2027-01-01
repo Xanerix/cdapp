@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
-const source = readFileSync(new URL("../../../src-tauri/src/share/receiver.js", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../webviews/volcReceiver.js", import.meta.url), "utf8");
 const origin = "http://tauri.localhost";
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 type Packet = { kind: string; [key: string]: unknown };

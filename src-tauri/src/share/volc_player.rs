@@ -44,7 +44,7 @@ fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     const JS: &str = "application/javascript; charset=utf-8";
     match path {
         "/" => Some(("text/html; charset=utf-8", br#"<!doctype html><html><head><meta charset="utf-8"></head><body><script src="/receiver.js"></script><script src="/rtc.js"></script></body></html>"#)),
-        "/receiver.js" => Some((JS, include_bytes!("receiver.js"))),
+        "/receiver.js" => Some((JS, include_bytes!("../../../src/webviews/volcReceiver.js"))),
         #[cfg(volc_web)]
         "/rtc.js" => Some((JS, include_bytes!("../../../node_modules/@volcengine/rtc/index.min.js"))),
         #[cfg(volc_web)]
@@ -82,7 +82,7 @@ mod tests {
         assert!(!res.headers()["Permissions-Policy"].is_empty());
         assert_eq!(
             get("main", "/receiver.js").body().as_slice(),
-            include_bytes!("receiver.js")
+            include_bytes!("../../../src/webviews/volcReceiver.js")
         );
     }
 }

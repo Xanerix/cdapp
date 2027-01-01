@@ -1,4 +1,4 @@
-import { logUiAnomaly, logWarn } from "./diag";
+import { formatErr, logUiAnomaly } from "./diag";
 
 export type ParsedFrame = { key: boolean; codec: number; width: number; height: number; ts: number; data: Uint8Array };
 
@@ -237,6 +237,10 @@ export function codecOf(f: ParsedFrame): string | null {
 
 export type DecoderStats = { decoded: number; dropped: number; errors: number };
 
+const MAX_PENDING_FRAMES = 3;
+const MAX_WAIT_MS = 1000 / 60;
+const MAX_SPAN_US = 34_000;
+
 export class ScreenDecoder {
   private decoder: VideoDecoder | null = null;
   private codec = "";
@@ -244,7 +248,7 @@ export class ScreenDecoder {
   private height = 0;
   private waitingKey = true;
   private afterKey = false;
-  private latest: VideoFrame | null = null;
+  private readonly pending: { frame: VideoFrame; ready: number }[] = [];
   private shown: VideoFrame | null = null;
   private raf = 0;
   private canvas: HTMLCanvasElement | null = null;
@@ -256,13 +260,14 @@ export class ScreenDecoder {
   constructor(private readonly needKey: () => void, private readonly onSize: (w: number, h: number) => void) {}
 
   attach(canvas: HTMLCanvasElement | null) {
+    if (canvas !== this.canvas) this.trim(1);
     this.canvas = canvas;
     this.ctx = canvas?.getContext("2d", { alpha: false, desynchronized: true }) ?? null;
     if (canvas && this.width) {
       canvas.width = this.width;
       canvas.height = this.height;
     }
-    if (this.ctx && this.canvas && this.shown) this.ctx.drawImage(this.shown, 0, 0, this.canvas.width, this.canvas.height);
+    if (this.shown) this.paint(this.shown);
   }
 
   push(buf: ArrayBuffer) {
@@ -332,16 +337,14 @@ export class ScreenDecoder {
       vf = new VideoFrame(f.data, { format: "I420", codedWidth: width, codedHeight: height, timestamp: f.ts });
     } catch (e) {
       this.stats.errors++;
-      logWarn("屏幕共享画面无法显示", e);
+      logUiAnomaly("decoder-i420-frame", `创建 I420 画面失败 ${width}x${height}，${formatErr(e)}`);
       return;
     }
-    this.stats.decoded++;
-    this.latest?.close();
-    this.latest = vf;
-    this.raf ||= requestAnimationFrame(() => this.draw());
+    this.enqueue(vf, false);
   }
 
   private configure(codec: string, width: number, height: number) {
+    this.trim(0);
     this.decoder?.close();
     this.codec = codec;
     this.width = width;
@@ -354,10 +357,7 @@ export class ScreenDecoder {
     const dec = new VideoDecoder({
       output: (vf) => {
         if (this.decoder !== dec) return vf.close();
-        this.stats.decoded++;
-        this.latest?.close();
-        this.latest = vf;
-        this.raf ||= requestAnimationFrame(() => this.draw());
+        this.enqueue(vf, true);
       },
       error: (e) => {
         if (this.decoder === dec) this.fail(e);
@@ -374,19 +374,52 @@ export class ScreenDecoder {
       .catch(() => {});
   }
 
+  private trim(keep: number) {
+    while (this.pending.length > keep) this.pending.shift()!.frame.close();
+  }
+
+  private enqueue(frame: VideoFrame, compressed: boolean) {
+    this.stats.decoded++;
+    const last = this.pending[this.pending.length - 1];
+    const burst = compressed && this.ctx && last && frame.timestamp > last.frame.timestamp;
+    this.trim(burst ? MAX_PENDING_FRAMES - 1 : 0);
+    this.pending.push({ frame, ready: performance.now() });
+    this.raf ||= requestAnimationFrame(() => this.draw());
+  }
+
+  private paint(frame: VideoFrame) {
+    if (!this.ctx || !this.canvas) return true;
+    try {
+      this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
+      return true;
+    } catch {
+      this.stats.errors++;
+      logUiAnomaly("decoder-draw", "屏幕共享画面绘制失败");
+      return false;
+    }
+  }
+
   private draw() {
     this.raf = 0;
-    const vf = this.latest;
-    this.latest = null;
-    if (!vf) return;
-    if (this.ctx && this.canvas) this.ctx.drawImage(vf, 0, 0, this.canvas.width, this.canvas.height);
+    const newest = this.pending[this.pending.length - 1];
+    if (!newest) return;
+    const cutoff = performance.now() - MAX_WAIT_MS;
+    while (this.pending.length > 1) {
+      const first = this.pending[0];
+      if (first.ready >= cutoff && newest.frame.timestamp - first.frame.timestamp <= MAX_SPAN_US) break;
+      this.pending.shift()!.frame.close();
+    }
+    const vf = this.pending.shift()!.frame;
+    if (this.pending.length) this.raf = requestAnimationFrame(() => this.draw());
+    if (!this.paint(vf)) return vf.close();
     this.shown?.close();
     this.shown = vf;
   }
 
   private fail(e: unknown) {
-    logWarn("屏幕共享解码失败", e);
+    logUiAnomaly("decoder-failed", `解码失败 ${this.codec} ${this.width}x${this.height}，已解码 ${this.stats.decoded} 帧，丢弃 ${this.stats.dropped} 帧，${formatErr(e)}`);
     this.stats.errors++;
+    this.trim(0);
     try { this.decoder?.close(); } catch {}
     this.decoder = null;
     this.codec = "";
@@ -398,8 +431,7 @@ export class ScreenDecoder {
     this.closed = true;
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
-    this.latest?.close();
-    this.latest = null;
+    this.trim(0);
     this.shown?.close();
     this.shown = null;
     try { this.decoder?.close(); } catch {}

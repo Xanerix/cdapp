@@ -105,7 +105,7 @@ pub(super) fn start_gateway(app: AppHandle, state: &Mutex<AppState>) -> AppResul
             }
         };
         if let Err(e) = r {
-            log::warn!("事件广播失败：{e}");
+            log::warn!("发送 OOPZ 网关事件失败：{e}");
         }
     });
     Ok(())

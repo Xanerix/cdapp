@@ -1,22 +1,19 @@
 .user-card {
   position: fixed;
-  z-index: 18;
+  z-index: var(--z-card);
   width: 320px;
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 52px);
   display: flex;
   flex-direction: column;
-  border-radius: 14px;
+  border-radius: var(--r-card);
   background: var(--c-float);
   box-shadow: var(--shadow-menu);
   color: var(--c-text);
   overflow: hidden;
   container-type: inline-size;
   outline: none;
-  animation: uc-in 0.12s ease-out;
-}
-@keyframes uc-in {
-  from { opacity: 0; transform: scale(0.98); }
+  animation: cd-pop-in 0.12s ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   .user-card { animation: none; }
@@ -161,11 +158,11 @@
   color: var(--c-text-2);
 }
 .user-card-tag.owner {
-  background: color-mix(in srgb, var(--c-brand) 14%, transparent);
+  background: var(--c-brand-soft);
   color: var(--c-brand-text);
 }
 .user-card-tag.danger {
-  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+  background: var(--c-danger-soft);
   color: var(--c-danger-label);
 }
 
@@ -361,7 +358,7 @@
   gap: 8px;
   padding: 7px 10px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--c-danger) 10%, transparent);
+  background: var(--c-danger-soft);
   color: var(--c-danger-label);
   font-size: 12px;
   line-height: 17px;

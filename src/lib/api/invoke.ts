@@ -1,7 +1,6 @@
-import { invoke as rawInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
-import { logUiAnomaly } from "../diag";
+import { invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
+import { logInfo, logOnce, logUiAnomaly, logWarn } from "../diag";
 
-export { rawInvoke };
 export type Raw = Record<string, any>;
 export type Platform = "kook" | "oopz";
 export type ErrorKind = "not_sent" | "rejected" | "uncertain" | "local" | "unauthorized" | "rate_limited";
@@ -62,32 +61,67 @@ export function withOptional(base: Record<string, unknown>, extra?: Record<strin
   return changed ? out : base;
 }
 
-export async function invoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
-  const gen = generation();
+const SLOW_COMMAND_MS = 5_000;
+const LONG_COMMANDS = new Set(["upload", "storage_relocate", "share_sdk_sync", "sound_sync", "denoise_sync", "update_install", "oopz_send_sms"]);
+const REPORTED_FAILURES = new Set([
+  "restore_session", "oopz_restore_session", "send_direct", "send_message", "upload",
+  "share_start", "share_update", "watch_start", "watch_volume",
+  "voice_set_mic", "voice_set_deafen", "update_check", "update_install", "storage_switch", "storage_relocate",
+]);
+let nextWait = 0;
+
+function ipcReason(e: unknown) {
+  const message = errorText(e);
+  if (/invalid args|invalid type|missing (?:required )?key/i.test(message)) return "命令参数格式不匹配";
+  if (/not allowed|denied by|forbidden/i.test(message)) return "命令权限不足";
+  if (/command .* not found/i.test(message)) return "命令未注册";
+  return "未收到有效的命令响应";
+}
+
+async function call<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions, platform?: Platform): Promise<T> {
+  if (cmd === "client_log") return tauriInvoke<T>(cmd, args, options);
+  const gen = platform === "oopz" ? oopzGeneration() : platform ? generation() : 0;
+  const start = performance.now();
+  const elapsed = () => Math.round(performance.now() - start);
+  const name = platform === "oopz" && !cmd.startsWith("oopz_") ? `oopz/${cmd}` : cmd;
+  let wait = "";
+  const timer = setTimeout(() => {
+    const label = `${name}#${++nextWait}`;
+    if (logOnce(`pending:${name}`, `${label} 已等待 ${elapsed()}ms`)) wait = label;
+  }, LONG_COMMANDS.has(cmd) ? 30_000 : SLOW_COMMAND_MS);
   try {
-    return await rawInvoke<T>(cmd, args, options);
+    const result = await tauriInvoke<T>(cmd, args, options);
+    if (wait) logInfo(`${wait} 完成，共 ${elapsed()}ms`);
+    return result;
   } catch (e) {
     const parsed = appError(e);
-    if (parsed?.kind === "unauthorized") onUnauthorized(parsed.message, gen);
-    else if (!parsed && cmd !== "client_log") {
-      logUiAnomaly(`ipc:${cmd}`, `命令通道异常 cmd=${cmd}：${errorText(e)}`);
+    if (parsed?.kind === "unauthorized") {
+      if (platform === "kook") onUnauthorized(parsed.message, gen);
+      if (platform === "oopz") onOopzUnauthorized(parsed.message, gen);
+    }
+    if (wait) {
+      logWarn(`${wait} 未完成，共 ${elapsed()}ms，类型=${parsed?.kind ?? "ipc"}`, !parsed ? ipcReason(e) : REPORTED_FAILURES.has(cmd) ? undefined : parsed.message);
+    } else if (!parsed) {
+      logUiAnomaly(`ipc:${name}`, `命令通道异常，耗时 ${elapsed()}ms，${ipcReason(e)}`);
+    } else if (!REPORTED_FAILURES.has(cmd) && (parsed.kind === "local" || parsed.kind === "uncertain") && parsed.message !== "已取消") {
+      logUiAnomaly(`${parsed.kind}:${name}`, `执行失败，耗时 ${elapsed()}ms，${parsed.message}`);
     }
     throw e;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-export async function invokeOopz<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
-  const gen = oopzGeneration();
-  try {
-    return await rawInvoke<T>(cmd, args, options);
-  } catch (e) {
-    const parsed = appError(e);
-    if (parsed?.kind === "unauthorized") onOopzUnauthorized(parsed.message, gen);
-    else if (!parsed && cmd !== "client_log") {
-      logUiAnomaly(`ipc:${cmd}`, `命令通道异常 cmd=${cmd}：${errorText(e)}`);
-    }
-    throw e;
-  }
+export function rawInvoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  return call<T>(cmd, args, options);
+}
+
+export function invoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  return call<T>(cmd, args, options, "kook");
+}
+
+export function invokeOopz<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  return call<T>(cmd, args, options, "oopz");
 }
 
 export async function invokePlatform<T>(platform: Platform | undefined, cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {

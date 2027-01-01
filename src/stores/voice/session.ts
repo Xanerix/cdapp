@@ -1,5 +1,5 @@
 import { batch } from "solid-js";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "../../lib/api/events";
 import { api, errorText, type Platform } from "../../lib/api";
 import { Effect, applyEffectPrefs, playEffect } from "../effects";
 import { channelById, channelPlatform, guildOfAny, guildPlatform, scopedPlatform } from "../session/state";
@@ -7,12 +7,11 @@ import { retryShareSdk } from "../sounds";
 import { setDeafened, setMuted } from "./controls";
 import { watchDenoiseFallback } from "./denoise";
 import { watchDevices } from "./devices";
-import { diag, ensureActivityTracking } from "./diag";
 import { onVoiceEvent } from "./events";
 import { stopMicTest } from "./micTest";
 import { checkPtt, pttUp, sendTalk } from "./ptt";
 import {
-  IDLE, MIC_IDLE, OUT_IDLE, canRejoin, inputMode, mic, micTest, output, pttHeld,
+  IDLE, MIC_IDLE, OUT_IDLE, canRejoin, mic, micTest, output, pttHeld,
   setAgoraFallback, setCanGoLive, setDenoiseModeState, setDenoiseState, setInputModeState, setInputs,
   setMic, setOutput, setOutputs, setVoice, voice, voiceActive, vt,
   type VoicePayload,
@@ -30,21 +29,11 @@ function ensureListener() {
 
 export async function joinVoice(channelId: string, password: string | null = null, platformHint?: Platform) {
   if (voiceActive() && voice.channelId === channelId) return;
-  ensureActivityTracking();
   const hit = channelById(channelId);
   const platform = hit ? guildPlatform(hit.guildId) : (guildOfAny(channelId) ? channelPlatform(channelId) : (platformHint ?? "kook"));
   const guildId = hit?.guildId ?? "";
   const p = scopedPlatform(platform);
   const my = ++vt.seq;
-  const prevMicStatus = mic.status;
-  const prevMicMuted = mic.muted;
-  const prevDeafened = output.deafened;
-  const vis = typeof document !== "undefined" ? document.visibilityState : "unknown";
-  const hiddenMs = vt.hiddenAt !== null ? Math.max(0, Date.now() - vt.hiddenAt) : vt.lastHiddenMs;
-  diag(
-    "info",
-    `voice join_start platform=${platform} channel=${channelId} req=${my} micMuted=${prevMicMuted} micStatus=${prevMicStatus} deafened=${prevDeafened} inputMode=${inputMode()} visibility=${vis}${hiddenMs !== null ? ` hiddenMs=${hiddenMs}` : ""}`,
-  );
   const stoppedTest = micTest.on ? stopMicTest() : null;
   setCanGoLive(false);
   api.goliveAllowed(p).then((ok) => { if (my === vt.seq) setCanGoLive(ok); }, () => {});
@@ -74,7 +63,6 @@ export async function joinVoice(channelId: string, password: string | null = nul
     setVoice("generation", generation);
     const buffered = vt.early;
     vt.early = [];
-    diag("info", `voice join_ok channel=${channelId} req=${my} gen=${generation} early=${buffered.length} wanted=${vt.wanted} wantedDeaf=${vt.wantedDeaf}`);
     for (const ev of buffered) onVoiceEvent(ev);
     const w = vt.wanted;
     const d = vt.wantedDeaf;
@@ -86,7 +74,6 @@ export async function joinVoice(channelId: string, password: string | null = nul
     if (my !== vt.seq) return;
     vt.joining = false;
     vt.early = [];
-    diag("warn", `voice join_failed channel=${channelId} req=${my} error=${errorText(e)}`);
     setVoice({ phase: "disconnected", reason: "join_failed", message: errorText(e) });
   }
 }
@@ -153,7 +140,6 @@ export function resetVoice() {
   vt.volumeOwner = "";
   for (const k of Object.keys(vt.beforeMute)) delete vt.beforeMute[k];
   vt.micBeforeDeaf = null;
-  vt.lastHiddenMs = null;
 }
 
 export async function loadAudioPrefs() {
@@ -181,10 +167,6 @@ export async function loadAudioPrefs() {
       vt.micBeforeDeaf = deaf ? Boolean(p.muted) : null;
     }
     vt.switchesLoaded = true;
-    diag(
-      "info",
-      `voice loadAudioPrefs muted=${Boolean(p.muted)} deafened=${Boolean(p.deafened)} pushToTalk=${p.pushToTalk === true} switchesTouched=${vt.switchesTouched} voiceActive=${voiceActive()} joining=${vt.joining}`,
-    );
   } catch {
   }
 }

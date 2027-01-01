@@ -41,8 +41,8 @@ const char* agora_version(void);
 
 void agora_log(const char* file);
 
-int32_t agora_watch_start(const volc_watch* watch, volc_event_fn cb, volc_frame_fn frame, share_peer_fn peer_cb,
-                          agora_voice_data_fn data_cb, void* user, int32_t* sdk_rc);
+int32_t agora_watch_start(const volc_watch* watch, int32_t china, volc_event_fn cb, volc_frame_fn frame,
+                          share_peer_fn peer_cb, agora_voice_data_fn data_cb, void* user, int32_t* sdk_rc);
 
 int32_t agora_watch_rejoin(int32_t* sdk_rc);
 
@@ -54,10 +54,11 @@ int32_t agora_watch_send_data(const uint8_t* data, int32_t len, int32_t* sdk_rc)
 
 void agora_watch_stop(void);
 
-int32_t agora_live_start(const volc_live* live, volc_event_fn cb, share_peer_fn peer_cb, agora_voice_data_fn data_cb,
-                         void* user, int32_t* sdk_rc);
+int32_t agora_live_start(const volc_live* live, int32_t china, volc_event_fn cb, share_peer_fn peer_cb,
+                         agora_voice_data_fn data_cb, void* user, int32_t* sdk_rc);
 
 int32_t agora_publish(int32_t* sdk_rc);
+int32_t agora_live_connected(void);
 
 typedef struct {
     int32_t width;

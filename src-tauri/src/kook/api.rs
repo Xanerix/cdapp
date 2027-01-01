@@ -120,28 +120,27 @@ impl Api {
         }
     }
 
-    pub(super) async fn send_raw(
+    async fn send_with<T>(
         service: &str,
         req: RequestBuilder,
-    ) -> AppResult<(reqwest::Response, String, String, std::time::Instant)> {
-        crate::diag::execute_logged(service, req).await
+        finish: impl AsyncFnOnce(reqwest::Response) -> AppResult<T>,
+    ) -> AppResult<T> {
+        let (resp, method, url, started) = crate::diag::execute_logged(service, req).await?;
+        let status = resp.status().as_u16();
+        let headers = started.elapsed().as_millis();
+        let res = finish(resp).await;
+        let elapsed = started.elapsed().as_millis();
+        match &res {
+            Err(err) => crate::diag::log_kook_err(service, &method, &url, status, elapsed, err),
+            Ok(_) => {
+                crate::diag::log_slow_response(service, &method, &url, status, headers, elapsed);
+            }
+        }
+        res
     }
 
     pub(super) async fn send(req: RequestBuilder) -> AppResult<Value> {
-        let (resp, method, url, started) = Self::send_raw("kook", req).await?;
-        let status = resp.status().as_u16();
-        let res = Self::finish(resp).await;
-        if let Err(ref err) = res {
-            crate::diag::log_kook_err(
-                "kook",
-                &method,
-                &url,
-                status,
-                started.elapsed().as_millis(),
-                err,
-            );
-        }
-        res
+        Self::send_with("kook", req, Self::finish).await
     }
 
     pub(super) async fn finish(resp: reqwest::Response) -> AppResult<Value> {
@@ -166,72 +165,45 @@ impl Api {
     }
 
     pub async fn get_external(&self, url: &str) -> AppResult<Value> {
-        let (resp, method, clean_url, started) =
-            Self::send_raw("kook-ext", self.http.get(url)).await?;
-        let status = resp.status().as_u16();
-        let resp =
-            crate::diag::check_status_logged("kook-ext", &method, &clean_url, started, resp)?;
-        let bytes = resp.bytes().await?;
-        let decoded = if bytes.starts_with(&[0x1f, 0x8b]) {
-            let mut out = Vec::new();
-            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut out)
-                .map_err(|e| AppError::Format(format!("解压失败：{e}")))
-                .and_then(|_| serde_json::from_slice(&out).map_err(AppError::Json))
-        } else {
-            serde_json::from_slice(&bytes).map_err(AppError::Json)
-        };
-        if let Err(ref err) = decoded {
-            crate::diag::log_kook_err(
-                "kook-ext",
-                &method,
-                &clean_url,
-                status,
-                started.elapsed().as_millis(),
-                err,
-            );
-        }
-        decoded
+        Self::send_with("kook-ext", self.http.get(url), async |resp| {
+            let bytes = resp.error_for_status()?.bytes().await?;
+            if bytes.starts_with(&[0x1f, 0x8b]) {
+                let mut out = Vec::new();
+                std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut out)
+                    .map_err(|e| AppError::Format(format!("解压失败：{e}")))?;
+                Ok(serde_json::from_slice(&out)?)
+            } else {
+                Ok(serde_json::from_slice(&bytes)?)
+            }
+        })
+        .await
     }
 
     pub async fn get_bytes(&self, url: &str) -> AppResult<bytes::Bytes> {
-        let (resp, method, clean_url, started) =
-            Self::send_raw("kook-asset", self.http.get(url)).await?;
-        let resp =
-            crate::diag::check_status_logged("kook-asset", &method, &clean_url, started, resp)?;
-        Ok(resp.bytes().await?)
+        Self::send_with("kook-sound", self.http.get(url), async |resp| {
+            Ok(resp.error_for_status()?.bytes().await?)
+        })
+        .await
     }
 
     pub(super) async fn get_image(&self, url: &str) -> AppResult<(String, String, bytes::Bytes)> {
-        let (resp, method, clean_url, started) =
-            Self::send_raw("kook-emoji", self.http.get(url)).await?;
-        let resp =
-            crate::diag::check_status_logged("kook-emoji", &method, &clean_url, started, resp)?;
-        let final_url = resp.url().as_str().to_owned();
-        let content_type = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let bytes = resp.bytes().await?;
-        Ok((final_url, content_type, bytes))
+        Self::send_with("kook-emoji", self.http.get(url), async |resp| {
+            let resp = resp.error_for_status()?;
+            let final_url = resp.url().as_str().to_owned();
+            let content_type = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            let bytes = resp.bytes().await?;
+            Ok((final_url, content_type, bytes))
+        })
+        .await
     }
 
     pub(super) async fn send_v2(req: RequestBuilder) -> AppResult<Value> {
-        let (resp, method, url, started) = Self::send_raw("kook-v2", req).await?;
-        let status = resp.status().as_u16();
-        let res = Self::finish_v2(resp).await;
-        if let Err(ref err) = res {
-            crate::diag::log_kook_err(
-                "kook-v2",
-                &method,
-                &url,
-                status,
-                started.elapsed().as_millis(),
-                err,
-            );
-        }
-        res
+        Self::send_with("kook-v2", req, Self::finish_v2).await
     }
 
     pub(super) async fn finish_v2(resp: reqwest::Response) -> AppResult<Value> {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { AV1, AV1_DEFAULT, I420, ScreenDecoder, VP8, VP9, VP9_DEFAULT, av1Codec, av1ShowExisting, avcCodec, codecOf, hevcCodec, parseFrame } from "../screenDecoder";
 
 function frame(key: boolean, w: number, h: number, ts: bigint, data: number[], codec = 1) {
@@ -99,7 +99,11 @@ describe("ScreenDecoder", () => {
   const decoded: Chunk[] = [];
   const configs: Array<Record<string, unknown>> = [];
   const g = globalThis as Record<string, unknown>;
-  const saved = { VideoDecoder: g.VideoDecoder, EncodedVideoChunk: g.EncodedVideoChunk };
+  let callbacks: VideoDecoderInit;
+  const saved = {
+    VideoDecoder: g.VideoDecoder, EncodedVideoChunk: g.EncodedVideoChunk, VideoFrame: g.VideoFrame,
+    requestAnimationFrame: g.requestAnimationFrame, cancelAnimationFrame: g.cancelAnimationFrame,
+  };
 
   beforeEach(() => {
     decoded.length = 0;
@@ -114,6 +118,9 @@ describe("ScreenDecoder", () => {
     };
     g.VideoDecoder = class {
       state = "unconfigured";
+      constructor(init: VideoDecoderInit) {
+        callbacks = init;
+      }
       static isConfigSupported() {
         return Promise.resolve({ supported: true });
       }
@@ -131,13 +138,138 @@ describe("ScreenDecoder", () => {
   });
 
   afterEach(() => {
-    g.VideoDecoder = saved.VideoDecoder;
-    g.EncodedVideoChunk = saved.EncodedVideoChunk;
+    Object.assign(g, saved);
   });
 
   const key = (ts: bigint) => frame(true, 1280, 720, ts, [...obu(1, seqHeader(5, 0, 0)), ...obu(6, [0x10])], AV1);
   const delta = (ts: bigint) => frame(false, 1280, 720, ts, obu(6, [0x32]), AV1);
   const repeat = (ts: bigint) => frame(false, 1280, 720, ts, [0x1a, 0x01, 0x88], AV1);
+
+  function player(rejectTimestamp?: number) {
+    const drawn: number[] = [];
+    const closed: number[] = [];
+    let tick: FrameRequestCallback | undefined;
+    let now = 0;
+    const time = spyOn(performance, "now").mockImplementation(() => now);
+    g.requestAnimationFrame = (next: FrameRequestCallback) => {
+      expect(tick).toBeUndefined();
+      tick = next;
+      return 1;
+    };
+    g.cancelAnimationFrame = () => { tick = undefined; };
+    g.VideoFrame = class {
+      timestamp: number;
+      constructor(_: unknown, init: { timestamp: number }) { this.timestamp = init.timestamp; }
+      close() { closed.push(this.timestamp); }
+    };
+    const canvas = {
+      getContext: () => ({
+        drawImage(vf: VideoFrame) {
+          if (vf.timestamp === rejectTimestamp) throw new DOMException("画面不可用", "InvalidStateError");
+          drawn.push(vf.timestamp);
+        },
+      }),
+    } as unknown as HTMLCanvasElement;
+    const dec = new ScreenDecoder(() => {}, () => {});
+    dec.attach(canvas);
+    dec.push(key(1n));
+    return {
+      dec, drawn, closed, canvas,
+      emit: (timestamp: number, output = callbacks.output) => {
+        output(new VideoFrame(new Uint8Array(6), { timestamp, format: "I420", codedWidth: 2, codedHeight: 2 }));
+      },
+      refresh: (t: number) => {
+        now = t;
+        const run = tick;
+        tick = undefined;
+        run?.(now);
+      },
+      queued: () => Boolean(tick),
+      [Symbol.dispose]() {
+        dec.close();
+        time.mockRestore();
+      },
+    };
+  }
+
+  test("首帧直接显示，成批到达的帧按刷新顺序绘制并在空闲后停止", () => {
+    using p = player();
+    p.emit(1);
+    p.refresh(6);
+    expect(p.drawn).toEqual([1]);
+    expect(p.queued()).toBe(false);
+    for (const ts of [10_000, 15_000, 20_000, 25_000]) p.emit(ts);
+    expect(p.closed).toEqual([10_000]);
+    for (const t of [12, 18, 24]) p.refresh(t);
+    expect(p.drawn).toEqual([1, 15_000, 20_000, 25_000]);
+    expect(p.queued()).toBe(false);
+    p.dec.close();
+    expect(p.closed).toEqual([10_000, 1, 15_000, 20_000, 25_000]);
+  });
+
+  test("绘制失败时立即释放当前帧并继续显示已排队的下一帧", () => {
+    using p = player(2);
+    p.emit(1);
+    p.refresh(3);
+    p.emit(2);
+    p.emit(3);
+    p.refresh(6);
+    expect(p.closed).toEqual([2]);
+    expect(p.dec.stats.errors).toBe(1);
+    expect(p.queued()).toBe(true);
+    p.refresh(9);
+    expect(p.drawn).toEqual([1, 3]);
+    p.dec.close();
+    expect(p.closed).toEqual([2, 1, 3]);
+  });
+
+  test("渲染阻塞后跳到最新帧，时间戳跨越过大或回退时不补播", () => {
+    using p = player();
+    p.emit(1);
+    p.emit(16_000);
+    p.refresh(50);
+    p.emit(31_000);
+    p.emit(90_000);
+    p.refresh(55);
+    p.emit(110_000);
+    p.emit(5);
+    p.refresh(60);
+    expect(p.drawn).toEqual([16_000, 90_000, 5]);
+    expect(p.closed).toEqual([1, 31_000, 16_000, 110_000, 90_000]);
+    expect(p.queued()).toBe(false);
+  });
+
+  test("重配和关闭释放积压帧，旧解码器迟到的输出无法进入新画面", () => {
+    using p = player();
+    const old = callbacks.output;
+    p.emit(1);
+    p.emit(2);
+    p.dec.push(frame(true, 1920, 1080, 3n, [1], VP8));
+    p.emit(3, old);
+    p.emit(4);
+    p.emit(5);
+    p.refresh(6);
+    expect(p.drawn).toEqual([4]);
+    p.dec.close();
+    p.emit(6);
+    expect(p.queued()).toBe(false);
+    expect(p.closed.sort()).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  test("画布拆卸和原始帧预览只保留最新画面", () => {
+    using p = player();
+    p.emit(1);
+    p.emit(2);
+    p.dec.attach(null);
+    p.emit(3);
+    p.dec.attach(p.canvas);
+    p.refresh(4);
+    for (const ts of [5n, 6n]) p.dec.push(frame(true, 4, 2, ts, new Array(12).fill(0), I420));
+    p.refresh(8);
+    expect(p.drawn).toEqual([3, 6]);
+    expect(p.closed).toEqual([1, 2, 5, 3]);
+    expect(p.queued()).toBe(false);
+  });
 
   test("重进房间后关键帧之后的 show_existing_frame 不送解码", () => {
     const d = new ScreenDecoder(() => {}, () => {});

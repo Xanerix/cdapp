@@ -290,20 +290,18 @@ async fn attempt(
     sink: &Sink,
     prefs: &Prefs,
 ) -> Outcome {
-    log::info!(
-        "OOPZ 语音加入开始 area={} channel={}",
-        ctx.area_id,
-        ctx.channel_id
-    );
+    let mut op = crate::diag::Operation::start("OOPZ 语音", "检查声网组件");
     let Some(ready) =
         await_with_offline_ctl(crate::share::agora_sdk::ensure_ready(), ctl, sink, prefs).await
     else {
+        op.finish("已取消");
         return Outcome::End(EndReason::Left, None);
     };
     if let Err(e) = ready {
-        log::warn!("OOPZ 语音 Agora SDK 未就绪：{e}");
+        op.fail(&e);
         return Outcome::End(EndReason::JoinFailed, Some(e.to_string()));
     }
+    op.step("请求加入频道");
     let password = prefs_get(prefs).password.unwrap_or_default();
     let Some(enter_res) = await_with_offline_ctl(
         ctx.api.enter_channel(
@@ -321,6 +319,7 @@ async fn attempt(
     )
     .await
     else {
+        op.finish("已取消");
         return Outcome::End(EndReason::Left, None);
     };
     let entered = match enter_res {
@@ -329,19 +328,19 @@ async fn attempt(
             code: 40310,
             message,
         }) => {
-            log::warn!("OOPZ enter_channel 需要或密码错误：{message}");
+            op.finish("需要频道密码或密码错误");
             return Outcome::End(EndReason::Password, Some(message));
         }
         Err(AppError::Unauthorized(m)) => {
-            log::warn!("OOPZ enter_channel 鉴权失效：{m}");
+            op.fail(&"鉴权失效");
             return Outcome::End(EndReason::Unauthorized, Some(m));
         }
         Err(e) => {
-            log::warn!("OOPZ enter_channel 失败：{e}");
+            op.fail(&e);
             return Outcome::End(EndReason::JoinFailed, Some(e.to_string()));
         }
     };
-    attempt_entered(ctx, &entered, ctl, sink, prefs).await
+    attempt_entered(ctx, &entered, ctl, sink, prefs, op).await
 }
 
 fn val_i64(v: Option<&Value>) -> i64 {
@@ -368,9 +367,6 @@ fn parse_entered(entered: &Value) -> Result<(String, String, String, bool), Outc
     })?;
     let disable_to = val_i64(entered.get("disableVoiceTo"));
     let server_disabled = disable_to > now_ms();
-    log::info!(
-        "OOPZ enter_channel 成功 room_id={room_id} server_disabled={server_disabled} disable_to={disable_to}"
-    );
     Ok((app_id, room_id, token, server_disabled))
 }
 
@@ -393,15 +389,18 @@ async fn attempt_entered(
     ctl: &mut mpsc::UnboundedReceiver<Ctl>,
     sink: &Sink,
     prefs: &Prefs,
+    mut op: crate::diag::Operation,
 ) -> Outcome {
     let (app_id, room_id, token, server_disabled) = match parse_entered(entered) {
         Ok(v) => v,
         Err(outcome) => return fail_before_voice(ctx, outcome).await,
     };
 
+    op.step("同步语音成员");
     let Some((initial_peers, initial_uid_map, _initial_auid_map)) =
         await_with_offline_ctl(resolve_initial_peers(ctx), ctl, sink, prefs).await
     else {
+        op.finish("已取消");
         return fail_before_voice(ctx, Outcome::End(EndReason::Left, None)).await;
     };
 
@@ -410,6 +409,7 @@ async fn attempt_entered(
     let sink_join = make_voice_sink(agora_tx, &mixer, &uid_by_auid);
 
     let (app_c, room_c, pid_c, tok_c) = (app_id, room_id, ctx.self_pid.clone(), token);
+    op.step("初始化声网并请求入房");
     let Some(joined_res) = await_with_offline_ctl(
         voice_native().start(move || AgoraVoice::join(&app_c, &room_c, &pid_c, &tok_c, sink_join)),
         ctl,
@@ -418,12 +418,13 @@ async fn attempt_entered(
     )
     .await
     else {
+        op.finish("已取消");
         return fail_before_voice(ctx, Outcome::End(EndReason::Left, None)).await;
     };
     let voice = match joined_res {
         Some(Ok(v)) => v,
         Some(Err(e)) => {
-            log::warn!("OOPZ AgoraVoice::join 失败：{e}");
+            op.fail(&e);
             return fail_before_voice(
                 ctx,
                 Outcome::End(EndReason::JoinFailed, Some(e.to_string())),
@@ -431,7 +432,7 @@ async fn attempt_entered(
             .await;
         }
         None => {
-            log::warn!("OOPZ 语音原生线程启动任务失败");
+            op.fail(&"原生线程启动任务失败");
             return fail_before_voice(
                 ctx,
                 Outcome::End(EndReason::JoinFailed, Some("语音启动任务失败".into())),
@@ -440,6 +441,7 @@ async fn attempt_entered(
         }
     };
 
+    op.step("等待声网入房回调");
     let bus_rx = ctx.cache.subscribe_voice_bus();
     let fail_outcome = join_wait_outcome(
         wait_for_join(&mut agora_rx, CONNECT_TIMEOUT, ctl, sink, prefs, |ev| {
@@ -448,8 +450,10 @@ async fn attempt_entered(
         .await,
     );
     if let Some(outcome) = fail_outcome {
-        if !matches!(outcome, Outcome::End(EndReason::Left, _)) {
-            log::warn!("OOPZ 语音等待房间就绪异常：{outcome:?}");
+        match &outcome {
+            Outcome::End(EndReason::Left, _) => op.finish("已取消"),
+            Outcome::End(_, reason) => op.fail(&reason.as_deref().unwrap_or("入房失败")),
+            Outcome::Lost(l) => op.fail(&l.message),
         }
         let _ = tokio::join!(
             voice_native().retire_wait(voice, VOICE_RETIRE_TIMEOUT),
@@ -458,6 +462,7 @@ async fn attempt_entered(
         return outcome;
     }
 
+    op.finish("语音已连接");
     let init = ConnectedInit {
         voice,
         mixer,

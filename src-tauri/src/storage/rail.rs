@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -48,9 +49,8 @@ fn rail_path() -> AppResult<PathBuf> {
 }
 
 fn read_scopes(path: &Path) -> Map<String, Value> {
-    fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    super::read_bytes(path, "服务器排序")
+        .and_then(|bytes| super::parse_config::<Value>("服务器排序", &bytes))
         .and_then(|v| v.get("scopes").and_then(Value::as_object).cloned())
         .unwrap_or_default()
 }

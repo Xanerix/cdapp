@@ -171,23 +171,13 @@ impl OopzApi {
         let body_text = body.unwrap_or("");
         let headers = self.build_headers(target, body_text, ts)?;
         let url = format!("{}{target}", self.base_url);
-        let clean_url = crate::diag::redact_url(&url);
-        let method_name = method.as_str().to_owned();
         let mut req = self.http.request(method, url).headers(headers);
         if let Some(b) = body {
             req = req.body(b.to_owned());
         }
-        let started = std::time::Instant::now();
-        let resp = req.send().await.map_err(|e| {
-            crate::diag::log_http_transport_err(
-                "oopz",
-                &method_name,
-                &clean_url,
-                started.elapsed().as_millis(),
-                &e,
-            );
-            AppError::Http(e)
-        })?;
+        let (resp, method_name, clean_url, started) =
+            crate::diag::execute_logged("oopz", req).await?;
+        let headers = started.elapsed().as_millis();
         let status = resp.status().as_u16();
         if resp.status().is_redirection() {
             crate::diag::log_http_anomaly(
@@ -210,6 +200,15 @@ impl OopzApi {
                 started.elapsed().as_millis(),
                 raw_code.as_deref(),
                 err,
+            );
+        } else {
+            crate::diag::log_slow_response(
+                "oopz",
+                &method_name,
+                &clean_url,
+                status,
+                headers,
+                started.elapsed().as_millis(),
             );
         }
         res

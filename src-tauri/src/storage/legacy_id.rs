@@ -60,7 +60,7 @@ fn migrate_pair(old_dir: &Path, new_dir: &Path) {
         return;
     }
     if any_locked(old_dir) {
-        log::warn!("旧标识目录仍在运行占用中，跳过迁移：{}", old_dir.display());
+        log::warn!("旧标识目录仍在运行占用中，跳过迁移");
         return;
     }
     if !new_dir.exists() {
@@ -70,14 +70,14 @@ fn migrate_pair(old_dir: &Path, new_dir: &Path) {
         return;
     }
     if any_locked(new_dir) {
-        log::warn!("新标识目录正在占用中，跳过迁移：{}", new_dir.display());
+        log::warn!("新标识目录正在占用中，跳过迁移");
         return;
     }
     let Some(bak) = backup_path(new_dir) else {
         return;
     };
     if bak.exists() && fs::remove_dir_all(&bak).is_err() {
-        log::warn!("无法清理残留迁移备份，跳过迁移：{}", bak.display());
+        log::warn!("无法清理残留迁移备份，跳过迁移");
         return;
     }
     if let Err(e) = fs::rename(new_dir, &bak) {

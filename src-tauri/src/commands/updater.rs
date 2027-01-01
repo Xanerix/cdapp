@@ -49,9 +49,11 @@ pub async fn update_install(
     updater::mark_installing(&state, &package, &progress).await;
     #[cfg(windows)]
     {
+        log::info!("准备安装更新，停止快捷键、语音和共享");
         prepare_exit(&app, &voice, false).await;
         let res = updater::install(&state, package).await;
         if res.is_err() {
+            log::warn!("更新安装失败，恢复应用服务");
             recover_after_install_failure(&app).await;
         }
         res

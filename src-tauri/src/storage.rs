@@ -96,7 +96,56 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn read_config(name: &str) -> Option<Vec<u8>> {
-    config_file(name).and_then(|path| fs::read(path).ok())
+    read_bytes(&config_file(name)?, name)
+}
+
+fn read_bytes(path: &std::path::Path, section: &str) -> Option<Vec<u8>> {
+    match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            log::warn!("读取{section}失败，使用默认值：{e}");
+            None
+        }
+    }
+}
+
+pub(crate) fn parse_config<T: serde::de::DeserializeOwned>(
+    section: &str,
+    bytes: &[u8],
+) -> Option<T> {
+    parse_json(section, bytes, "使用默认值")
+}
+
+pub(crate) fn read_credentials<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    section: &'static str,
+) -> AppResult<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(parse_json(section, &bytes, "忽略损坏的凭据")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            log::warn!("读取{section}失败：{e}");
+            Err(e.into())
+        }
+    }
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(
+    section: &str,
+    bytes: &[u8],
+    fallback: &str,
+) -> Option<T> {
+    serde_json::from_slice(bytes)
+        .inspect_err(|e| {
+            log::warn!(
+                "解析{section}失败，{fallback}，类型={:?} 行={} 列={}",
+                e.classify(),
+                e.line(),
+                e.column()
+            );
+        })
+        .ok()
 }
 
 #[must_use]

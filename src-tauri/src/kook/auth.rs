@@ -1,5 +1,3 @@
-use std::fs;
-use std::io;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -27,14 +25,11 @@ fn path() -> AppResult<PathBuf> {
 ///
 /// 文件读取失败时返回错误。
 pub fn load_token() -> AppResult<Option<String>> {
-    match fs::read(path()?) {
-        Ok(b) => Ok(serde_json::from_slice::<Stored>(&b)
-            .ok()
+    Ok(
+        crate::storage::read_credentials::<Stored>(&path()?, "KOOK 凭据")?
             .map(|s| s.token)
-            .filter(|t| !t.is_empty())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+            .filter(|t| !t.is_empty()),
+    )
 }
 
 /// # Errors
@@ -110,6 +105,7 @@ pub async fn qr_cancel(api: &Api, content: &str) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::OnceLock;
 
     const FILE: &str = "credentials.json";

@@ -3,6 +3,7 @@ use super::{
     Media, MediaEvent, Outcome, Playback, Prefs, REMOTE_QUEUE, RemotePacket, Signal, Sink, Value,
     VoiceEvent, failed_join, json, mpsc, offline_ctl, parse_peer, prefs_get, run, sdp,
 };
+use crate::diag::Operation;
 
 #[derive(Default)]
 pub(super) struct Slots {
@@ -68,13 +69,18 @@ pub(super) async fn join(
     channel_id: &str,
     slots: &mut Slots,
     sink: &Sink,
-    muted: bool,
-    deafened: bool,
-    password: &str,
+    prefs: &Prefs,
+    op: &mut Operation,
 ) -> AppResult<Live> {
-    let url = api.voice_gateway(channel_id, password).await?;
+    let p = prefs_get(prefs);
+    let (muted, deafened) = (p.muted, p.deafen.on());
+    let url = api
+        .voice_gateway(channel_id, p.password.as_deref().unwrap_or_default())
+        .await?;
+    op.step("连接语音信令");
     let (signal, inbound) = Signal::connect(&url).await?;
     let signal = slots.signal.insert(signal).clone();
+    op.step("请求 quickJoin");
     let joined = signal
         .request(
             "quickJoin",
@@ -82,12 +88,14 @@ pub(super) async fn join(
         )
         .await?;
     let params = JoinParams::parse(&joined)?;
+    op.step("创建 WebRTC 收发连接");
     let (media_tx, media_rx) = mpsc::unbounded_channel();
     let (remote_tx, remote) = mpsc::channel(REMOTE_QUEUE);
     let media = slots
         .media
         .insert(Box::pin(Media::new(media_tx, Some(remote_tx))).await?);
     let dtls = sdp::dtls(media.fingerprint());
+    op.step("请求 initSpeaking");
     let init = signal
         .request(
             "initSpeaking",
@@ -106,10 +114,6 @@ pub(super) async fn join(
     let say = me.permission_say;
     let me_id = me.id.clone();
     let paused = me.mic_off;
-    log::info!(
-        "KOOK initSpeaking 完成 pauseMic={muted} pauseHeadSet={deafened} me_mic_off={} permission_say={say} live_paused={paused}",
-        me.mic_off
-    );
     let producer_id = init
         .pointer("/producer/id")
         .and_then(Value::as_str)
@@ -120,6 +124,10 @@ pub(super) async fn join(
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(parse_peer).collect())
         .unwrap_or_default();
+    if !say || paused != muted {
+        log::info!("{op} 服务端发言权限={say}，请求静音={muted}，实际静音={paused}");
+    }
+    op.step("应用推流参数");
     media
         .set_send_answer(sdp::send_answer(&params.send, &media.offer().mid)?)
         .await?;
@@ -152,20 +160,9 @@ pub(super) async fn attempt(
         return lost("已注入加入失败");
     }
     let mut slots = Slots::default();
-    let started = std::time::Instant::now();
-    log::info!("语音加入开始");
+    let mut op = Operation::start("KOOK 语音", "获取语音网关");
     let joined = {
-        let p = prefs_get(prefs);
-        let password = p.password.clone().unwrap_or_default();
-        let fut = join(
-            api,
-            channel_id,
-            &mut slots,
-            sink,
-            p.muted,
-            p.deafen.on(),
-            &password,
-        );
+        let fut = join(api, channel_id, &mut slots, sink, prefs, &mut op);
         tokio::pin!(fut);
         loop {
             tokio::select! {
@@ -179,14 +176,12 @@ pub(super) async fn attempt(
     };
     let live = match joined {
         None => {
+            op.finish("已取消");
             slots.release(true).await;
             return Outcome::End(EndReason::Left, None);
         }
         Some(Err(e)) => {
-            log::warn!(
-                "语音加入失败：{e}，耗时 {}ms",
-                started.elapsed().as_millis()
-            );
+            op.fail(&e);
             let (code, closed) = slots
                 .signal
                 .as_ref()
@@ -195,12 +190,10 @@ pub(super) async fn attempt(
             slots.release(exit).await;
             return outcome;
         }
-        Some(Ok(l)) => {
-            log::info!("语音加入完成，耗时 {}ms", started.elapsed().as_millis());
-            l
-        }
+        Some(Ok(l)) => l,
     };
-    let (outcome, server_ended) = run(live, &mut slots, ctl, sink, prefs).await;
+    op.step("等待媒体连接");
+    let (outcome, server_ended) = run(live, &mut slots, ctl, sink, prefs, &op).await;
     slots.release(!server_ended).await;
     outcome
 }

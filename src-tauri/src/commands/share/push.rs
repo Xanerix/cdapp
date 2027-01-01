@@ -124,18 +124,7 @@ pub(super) async fn start(
     state: &Mutex<AppState>,
     voice: &VoiceState,
     share: &ShareState,
-) -> AppResult<u64> {
-    start_inner(params, app, state, voice, share)
-        .await
-        .inspect_err(|e| log::warn!("屏幕共享开始失败：{e}"))
-}
-
-async fn start_inner(
-    params: ShareStart,
-    app: AppHandle,
-    state: &Mutex<AppState>,
-    voice: &VoiceState,
-    share: &ShareState,
+    op: &mut crate::diag::Operation,
 ) -> AppResult<u64> {
     let source_id =
         bridge::parse_id(&params.source_id).map_err(|e| AppError::Other(e.to_string()))?;
@@ -150,23 +139,33 @@ async fn start_inner(
             None => return Err(AppError::Other("请先加入该语音频道".into())),
         }
     };
+    op.step(match platform {
+        crate::platform::Platform::Kook => "查询 KOOK 共享线路",
+        crate::platform::Platform::Oopz => "查询 OOPZ 共享线路",
+    });
     let prepared = platform
         .backend()
         .prepare_share(state, &params.channel_id)
         .await?;
+    op.step(match prepared.vendor {
+        Vendor::Agora => "检查声网组件",
+        Vendor::Volc => "检查火山组件",
+    });
     ensure_vendor_ready(prepared.vendor).await?;
     let mut slot = share.0.lock().await;
     if let Some(old) = slot.session.take() {
+        op.step("停止上次共享");
         old.stop().await;
     }
     slot.generation += 1;
     let generation = slot.generation;
     let sink: Sink = Arc::new(move |event| {
         if let Err(e) = app.emit("share://event", SharePayload { generation, event }) {
-            log::warn!("事件广播失败：{e}");
+            log::warn!("发送共享推流事件失败：{e}");
         }
     });
-    slot.session = Some(Session::start(
+    slot.session = Some(Session::start_with(
+        op.clone(),
         prepared.signaling,
         Request {
             channel_id: params.channel_id,

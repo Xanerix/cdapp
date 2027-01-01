@@ -46,7 +46,13 @@ pub async fn supervise<F, Fut>(
         ctl = back;
         let l = match outcome {
             Outcome::End(reason, message) => {
-                log::info!("语音会话结束 {reason:?} {message:?}");
+                match reason {
+                    EndReason::Left => log::info!("已离开语音频道"),
+                    _ => log::warn!(
+                        "语音会话结束，原因={reason:?} {}",
+                        message.as_deref().unwrap_or_default()
+                    ),
+                }
                 sink(VoiceEvent::state(
                     Phase::Disconnected,
                     Some(reason),
@@ -69,17 +75,16 @@ pub async fn supervise<F, Fut>(
             return;
         }
         rebuilds += 1;
-        log::warn!(
-            "语音重建 {rebuilds}/{MAX_REBUILDS}：{}；稳定 {}，紧急 {}",
-            l.message,
-            l.stable,
-            l.urgent
-        );
         let wait = if l.urgent {
             Duration::ZERO
         } else {
             health::backoff(rebuilds)
         };
+        log::warn!(
+            "语音将在 {}ms 后重连 {rebuilds}/{MAX_REBUILDS}，原因={}",
+            wait.as_millis(),
+            l.message
+        );
         sink(VoiceEvent::State {
             phase: Phase::Reconnecting,
             reason: None,

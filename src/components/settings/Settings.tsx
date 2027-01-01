@@ -15,8 +15,10 @@ import { setUi, ui } from "../../stores/ui";
 import { DENOISE_MODES, applyDenoise, agoraFallback, mic, denoise, denoiseMode, setDenoise, deviceOptions, shownSelection, loadInputs, inputs, selectInput, loadOutputs, outputs, selectOutput, output, setMasterVolume, setMicGain, micTest, stopMicTest, toggleMicTest, voiceActive } from "../../stores/voice";
 import Avatar from "../common/Avatar";
 import Modal from "../common/Modal";
+import { isWindows } from "../../lib/platform";
 import { effects, setEffectVolume } from "../../stores/effects";
 import ActivitySettings from "./ActivitySettings";
+import ShareSettings from "./ShareSettings";
 import StorageSettings from "./StorageSettings";
 import HotkeySettings from "./HotkeySettings";
 import UpdateSettings from "./UpdateSettings";
@@ -371,6 +373,7 @@ function VoiceSettings() {
           <Slider label="音效音量" max={100} value={effects.volume} onInput={(v) => void setEffectVolume(v)} />
         </Row>
       </Section>
+      <Show when={isWindows}><ShareSettings /></Show>
     </>
   );
 }

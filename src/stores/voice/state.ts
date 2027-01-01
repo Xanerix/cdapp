@@ -206,8 +206,6 @@ export function deviceSummary(): { text: string; title: string; ok: boolean } {
 }
 
 export const vt = {
-  hiddenAt: (typeof document !== "undefined" && document.hidden ? Date.now() : null) as number | null,
-  lastHiddenMs: null as number | null,
   denoiseSeq: 0,
   modeSeq: 0,
   talkSeq: 0,

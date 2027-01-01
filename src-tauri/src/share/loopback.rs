@@ -18,9 +18,7 @@ use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
 };
 use windows::Win32::System::Com::{BLOB, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::Threading::{
-    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
-};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::core::Interface;
 
@@ -178,7 +176,7 @@ fn pump(running: &AtomicBool, ring: &Mutex<Ring>, push: &impl Fn(&[i16])) {
 
 #[allow(clippy::ref_as_ptr, clippy::inline_always)]
 mod handler {
-    use windows::Win32::Foundation::HANDLE;
+    use super::{Arc, Wake};
     use windows::Win32::Media::Audio::{
         IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
         IActivateAudioInterfaceCompletionHandler_Impl,
@@ -188,7 +186,7 @@ mod handler {
 
     #[implement(IActivateAudioInterfaceCompletionHandler)]
     pub(super) struct Activated {
-        pub(super) done: HANDLE,
+        pub(super) done: Arc<Wake>,
     }
 
     impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
@@ -196,7 +194,7 @@ mod handler {
             &self,
             _op: windows::core::Ref<IActivateAudioInterfaceAsyncOperation>,
         ) -> windows::core::Result<()> {
-            unsafe { SetEvent(self.done) }
+            unsafe { SetEvent(self.done.0) }
         }
     }
 }
@@ -215,7 +213,20 @@ fn format() -> WAVEFORMATEX {
     }
 }
 
-fn activate(scope: Scope) -> windows::core::Result<IAudioClient> {
+fn activation_ready(wake: &Wake, done: &Wake) -> windows::core::Result<bool> {
+    let waited = unsafe { WaitForMultipleObjects(&[wake.0, done.0], false, ACTIVATE_TIMEOUT_MS) };
+    if waited == WAIT_OBJECT_0 {
+        return Ok(false);
+    }
+    if waited.0 == WAIT_OBJECT_0.0 + 1 {
+        return Ok(true);
+    }
+    Err(windows::core::Error::from_hresult(
+        windows::Win32::Foundation::E_FAIL,
+    ))
+}
+
+fn activate(scope: Scope, wake: &Wake) -> windows::core::Result<Option<IAudioClient>> {
     let (pid, mode) = scope.params();
     let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
@@ -240,8 +251,8 @@ fn activate(scope: Scope) -> windows::core::Result<IAudioClient> {
             }),
         },
     });
-    let done = unsafe { CreateEventW(None, true, false, None)? };
-    let handler: IActivateAudioInterfaceCompletionHandler = Activated { done }.into();
+    let done = Arc::new(Wake::new()?);
+    let handler: IActivateAudioInterfaceCompletionHandler = Activated { done: done.clone() }.into();
     let op = unsafe {
         ActivateAudioInterfaceAsync(
             VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
@@ -250,12 +261,8 @@ fn activate(scope: Scope) -> windows::core::Result<IAudioClient> {
             &handler,
         )?
     };
-    let waited = unsafe { WaitForSingleObject(done, ACTIVATE_TIMEOUT_MS) };
-    let _ = unsafe { CloseHandle(done) };
-    if waited != WAIT_OBJECT_0 {
-        return Err(windows::core::Error::from_hresult(
-            windows::Win32::Foundation::E_FAIL,
-        ));
+    if !activation_ready(wake, &done)? {
+        return Ok(None);
     }
     let mut hr = windows::core::HRESULT(0);
     let mut unk = None;
@@ -263,6 +270,7 @@ fn activate(scope: Scope) -> windows::core::Result<IAudioClient> {
     hr.ok()?;
     unk.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?
         .cast()
+        .map(Some)
 }
 
 fn capture(
@@ -283,7 +291,9 @@ fn capture_loop(
     ring: &Mutex<Ring>,
     wake: &Wake,
 ) -> windows::core::Result<()> {
-    let client = activate(scope)?;
+    let Some(client) = activate(scope, wake)? else {
+        return Ok(());
+    };
     let wf = format();
     unsafe {
         client.Initialize(
@@ -308,7 +318,7 @@ fn capture_loop(
             break;
         }
         unsafe {
-            while cap.GetNextPacketSize()? > 0 {
+            while running.load(Ordering::SeqCst) && cap.GetNextPacketSize()? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 cap.GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None)?;
                 let n = frames as usize * CHANNELS;
@@ -348,6 +358,25 @@ mod tests {
         let mut empty = Ring::default();
         empty.take(&mut out);
         assert_eq!(out, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn cancellation_wakes_activation_and_preserves_the_callback_handle() {
+        let wake = Wake::new().unwrap();
+        let done = Arc::new(Wake::new().unwrap());
+        let weak = Arc::downgrade(&done);
+        let handler: IActivateAudioInterfaceCompletionHandler =
+            Activated { done: done.clone() }.into();
+        unsafe { SetEvent(wake.0).unwrap() };
+        assert!(!activation_ready(&wake, &done).unwrap());
+        drop(done);
+        let retained = weak.upgrade().unwrap();
+        unsafe { SetEvent(retained.0).unwrap() };
+        assert!(!activation_ready(&wake, &retained).unwrap());
+        assert!(activation_ready(&Wake::new().unwrap(), &retained).unwrap());
+        drop(retained);
+        drop(handler);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]

@@ -35,6 +35,7 @@ fn volc_bridge() -> PathBuf {
         "window_capture.cpp",
         "window_capture.h",
         "window_i420.h",
+        "window_probe.h",
         "volc_internal.h",
         "volc_bridge.h",
         "share_bridge.h",

@@ -8,6 +8,7 @@ pub mod fit;
 pub mod loopback;
 #[cfg(windows)]
 pub mod push;
+pub mod region;
 pub mod signaling;
 #[cfg(windows)]
 pub mod source;

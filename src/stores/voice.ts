@@ -7,7 +7,6 @@ export {
   canGoLive, setCanGoLive, SHARE_VOLUME_MAX, inputs, setInputs, outputs, setOutputs, micTest, setMicTest,
   isSpeaking, volumeOf, voiceStatusText, canRejoin, qualityText, micFailed, micText, micHint, deviceSummary,
 } from "./voice/state";
-export { ensureActivityTracking } from "./voice/diag";
 export { watchDenoiseFallback, applyDenoise, setDenoise, setDenoiseMode } from "./voice/denoise";
 export { pttBound, checkPtt, pttDown, pttUp, setInputMode } from "./voice/ptt";
 export { setMuted, toggleMic, setDeafened, toggleDeafen } from "./voice/controls";

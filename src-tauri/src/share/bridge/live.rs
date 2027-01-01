@@ -1,4 +1,5 @@
 use std::ffi::{CStr, c_char, c_void};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -10,6 +11,14 @@ use super::Vendor;
 use super::types::{BridgeError, SourceKind, check, cstr, int};
 use crate::share::fit;
 use crate::share::signaling::{LiveEncoding, Simulcast};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncoderStats {
+    pub hevc: Option<bool>,
+    pub loss_percent: i32,
+    pub encoded_fps: i32,
+    pub sent_fps: i32,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -23,6 +32,7 @@ pub enum Event {
         height: u32,
     },
     TokenWillExpire,
+    Encoder(EncoderStats),
     Stats {
         kbps: i32,
         fps: i32,
@@ -42,6 +52,27 @@ pub enum Event {
         uid: u32,
         data: Vec<u8>,
     },
+}
+
+fn capture_failure(stage: i32, error: i32, timeout: i32, elapsed: i32) {
+    let phase = match stage {
+        1 => "系统支持",
+        2 => "获取共享源",
+        3 => "创建图形设备",
+        4 => "创建采集会话",
+        5 => "等待首帧",
+        6 => "处理纹理",
+        7 => "提交画面",
+        8 => "上次采集仍在退出",
+        9 => "创建外部视频轨",
+        _ => "未知",
+    };
+    let reason = match timeout {
+        1 => "超时",
+        2 => "超时且提交尚未返回",
+        _ => "失败",
+    };
+    log::warn!("WGC 启动{reason}：{phase}，耗时 {elapsed} ms，状态码 {error:#010x}");
 }
 
 pub(super) fn event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<Event> {
@@ -76,17 +107,95 @@ pub(super) fn event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<Event> 
             log::info!("屏幕共享采集方式：{mode}");
             return None;
         }
+        11 => Event::Encoder(EncoderStats {
+            hevc: matches!(a, 0 | 1).then_some(a == 1),
+            loss_percent: b,
+            encoded_fps: c,
+            sent_fps: d,
+        }),
+        12 => {
+            capture_failure(a, b, c, d);
+            return None;
+        }
+        13 if b == 4 => {
+            log::warn!("WGC 重建图形设备：设备失效，状态码 {c:#010x}");
+            return None;
+        }
+        13 => {
+            let reason = match b {
+                1 => "独立采样与缓存不一致",
+                2 => "恢复后未取得画面",
+                3 => "帧尺寸无效",
+                _ => "未知",
+            };
+            log::warn!("WGC 重建采集会话：{reason}，有效帧间隔 {a} ms");
+            return None;
+        }
+        14 => {
+            log::info!(
+                "WGC 推帧延迟：间隔 {a} ms，提交耗时 {b} ms，复用画面 {}",
+                c != 0
+            );
+            return None;
+        }
+        15 => {
+            match (a, b) {
+                (2, 0) | (3, 1) | (1, 5) => log::debug!("声网推流连接状态 {a}，原因码 {b}"),
+                (3, 15) => log::info!("声网推流重新入房成功"),
+                (4, _) => log::warn!("声网推流断开，正在重连，原因码 {b}"),
+                (5, _) => log::warn!("声网推流连接失败，原因码 {b}"),
+                _ => log::info!("声网推流连接状态 {a}，原因码 {b}"),
+            }
+            return None;
+        }
         _ => return None,
     })
+}
+
+pub(super) fn capture_level(baseline: &AtomicI32, fps: i32, gap_ms: i32) -> log::Level {
+    let old = baseline.load(Ordering::Relaxed);
+    if gap_ms >= 100 {
+        baseline.store(-1, Ordering::Relaxed);
+    } else if old >= 0 && old.abs_diff(fps) <= 1 {
+        return log::Level::Debug;
+    } else {
+        baseline.store(fps, Ordering::Relaxed);
+    }
+    log::Level::Info
+}
+
+struct Callbacks {
+    capture_fps: AtomicI32,
+    events: UnboundedSender<Event>,
+    progress: Option<UnboundedSender<&'static str>>,
 }
 
 unsafe extern "C" fn on_event(user: *mut c_void, kind: i32, a: i32, b: i32, c: i32, d: i32) {
     if user.is_null() {
         return;
     }
-    let tx = unsafe { &*user.cast::<UnboundedSender<Event>>() };
-    if let Some(e) = event(kind, a, b, c, d) {
-        let _ = tx.send(e);
+    let callbacks = unsafe { &*user.cast::<Callbacks>() };
+    if kind == 16 && a > 0 {
+        let fps = f64::from(b) * 1000.0 / f64::from(a);
+        let rounded = b.saturating_mul(1000).saturating_add(a / 2) / a;
+        let level = capture_level(&callbacks.capture_fps, rounded, d);
+        log::log!(
+            level,
+            "WGC 采集统计：{a} ms 内提交新帧 {b}（{fps:.1} fps），复用 {c} 帧，最长提交间隔 {d} ms"
+        );
+    } else if kind == 17 {
+        let stage = match a {
+            1 => "初始化推流引擎",
+            2 => "请求加入分享房间",
+            3 => "启动 WGC 采集",
+            4 => "回退到厂商采集",
+            _ => return,
+        };
+        if let Some(progress) = &callbacks.progress {
+            let _ = progress.send(stage);
+        }
+    } else if let Some(e) = event(kind, a, b, c, d) {
+        let _ = callbacks.events.send(e);
     }
 }
 
@@ -100,7 +209,7 @@ unsafe extern "C" fn on_peer(user: *mut c_void, joined: i32, uid: *const c_char)
     if s.is_empty() {
         return;
     }
-    let tx = unsafe { &*user.cast::<UnboundedSender<Event>>() };
+    let tx = unsafe { &(*user.cast::<Callbacks>()).events };
     let ev = if joined != 0 {
         Event::PeerJoined(s)
     } else {
@@ -123,13 +232,14 @@ unsafe extern "C" fn on_data(
     if n == 0 {
         return;
     }
-    let tx = unsafe { &*user.cast::<UnboundedSender<Event>>() };
+    let tx = unsafe { &(*user.cast::<Callbacks>()).events };
     let bytes = unsafe { std::slice::from_raw_parts(data, n) }.to_vec();
     let _ = tx.send(Event::DataStream { uid, data: bytes });
 }
 
 pub struct LiveParams<'a> {
     pub app_id: &'a str,
+    pub agora_china: bool,
     pub room: &'a str,
     pub uid: &'a str,
     pub token: &'a str,
@@ -144,7 +254,7 @@ pub struct LiveParams<'a> {
 }
 
 pub struct Live {
-    sender: *mut UnboundedSender<Event>,
+    sender: *mut Callbacks,
     vendor: Vendor,
 }
 
@@ -181,6 +291,15 @@ impl Live {
         p: &LiveParams<'_>,
         events: UnboundedSender<Event>,
     ) -> Result<Self, BridgeError> {
+        Self::start_with_progress(vendor, p, events, None)
+    }
+
+    pub(in crate::share) fn start_with_progress(
+        vendor: Vendor,
+        p: &LiveParams<'_>,
+        events: UnboundedSender<Event>,
+        progress: Option<UnboundedSender<&'static str>>,
+    ) -> Result<Self, BridgeError> {
         let (app_id, room, uid, token) =
             (cstr(p.app_id)?, cstr(p.room)?, cstr(p.uid)?, cstr(p.token)?);
         let raw = RawLive {
@@ -197,7 +316,11 @@ impl Live {
             audio: i32::from(p.audio),
             window_owner: p.window_owner,
         };
-        let sender = Box::into_raw(Box::new(events));
+        let sender = Box::into_raw(Box::new(Callbacks {
+            capture_fps: AtomicI32::new(-1),
+            events,
+            progress,
+        }));
         let mut sdk = 0i32;
         let rc = unsafe {
             match vendor {
@@ -210,6 +333,7 @@ impl Live {
                 ),
                 Vendor::Agora => agora_ffi::agora_live_start(
                     &raw const raw,
+                    i32::from(p.agora_china),
                     on_event,
                     Some(on_peer),
                     Some(on_data),
@@ -230,6 +354,10 @@ impl Live {
         self.vendor
     }
 
+    pub(in crate::share) fn agora_connected() -> bool {
+        unsafe { agora_ffi::agora_live_connected() != 0 }
+    }
+
     #[allow(clippy::missing_errors_doc)]
     pub fn publish(&self) -> Result<(), BridgeError> {
         let mut sdk = 0i32;
@@ -248,11 +376,12 @@ impl Live {
         size: (u32, u32),
         frame_rate: u32,
         encoding: LiveEncoding,
+        hevc: bool,
     ) -> Result<(), BridgeError> {
         let mut sdk = 0i32;
         let (width, height) = (int(size.0), int(size.1));
         let fps = int(frame_rate);
-        let kbps = int(fit::kbps(encoding.max_bitrate));
+        let kbps = int(fit::kbps(encoding.bitrate(hevc)));
         let rc = unsafe {
             match self.vendor {
                 Vendor::Volc => volc_ffi::volc_encoder(width, height, fps, kbps, &raw mut sdk),
