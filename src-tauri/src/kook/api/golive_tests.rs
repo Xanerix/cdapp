@@ -39,6 +39,9 @@ async fn live_and_tier_changes_replace_the_secondary_stream() {
                 serde_json::json!({"code":0,"data":{}})
             };
             reply["data"]["max_bitrate"] = bitrate.into();
+            if resolution == 1080 {
+                reply["data"]["max_bitrate_h265"] = (bitrate * 4 / 5).into();
+            }
             reply["data"]["medium_layer_options"] = layer.map_or(
                 Value::Null,
                 |bps| serde_json::json!({"resolution":720,"frame_rate":fps,"bitrate":bps}),
@@ -60,6 +63,7 @@ async fn live_and_tier_changes_replace_the_secondary_stream() {
             grant.encoding,
             LiveEncoding {
                 max_bitrate: 5_950_000,
+                max_bitrate_h265: Some(4_760_000),
                 simulcast: Simulcast::Auto {
                     resolution: 720,
                     frame_rate: 60,
@@ -76,6 +80,7 @@ async fn live_and_tier_changes_replace_the_secondary_stream() {
             changed,
             LiveEncoding {
                 max_bitrate: 4_250_000,
+                max_bitrate_h265: Some(3_400_000),
                 simulcast: Simulcast::Auto {
                     resolution: 720,
                     frame_rate: 30,
@@ -89,6 +94,7 @@ async fn live_and_tier_changes_replace_the_secondary_stream() {
         };
         let changed = api.update_live("room", "user", tier).await.unwrap();
         assert_eq!(changed.simulcast, Simulcast::Disabled);
+        assert_eq!(changed.max_bitrate_h265, None);
     };
     tokio::join!(serve, request);
 }

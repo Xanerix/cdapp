@@ -31,7 +31,7 @@ void emit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d =
     ReleaseSRWLockShared(&g_cb_lock);
 }
 
-window_capture::Session g_capture;
+window_capture::Session g_capture{window_capture::TextureMode::Local};
 
 #ifdef CDAPP_HAS_WGC
 window_capture::I420Converter g_converter;
@@ -42,7 +42,7 @@ void output_size(int width, int height) {
 }
 
 int release_pixels(VideoFrameBuilder* frame) {
-    delete[] static_cast<uint8_t*>(frame->user_opaque);
+    delete static_cast<window_capture::PlanarFrame*>(frame->user_opaque);
     return 0;
 }
 
@@ -52,6 +52,7 @@ window_capture::Delivery send_texture(void* image, int width, int height, uint32
     const auto stamp = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
     const uint32_t size = g_size.load();
     auto pixels = g_converter.convert(image, width, height, size >> 16, size & 0xffff);
+    if (g_capture.cancelled()) return Delivery::Failed;
     VideoFrameBuilder builder{};
     const int area = pixels.width * pixels.height;
     builder.pixel_fmt = kVideoPixelFormatI420;
@@ -65,11 +66,12 @@ window_capture::Delivery send_texture(void* image, int width, int height, uint32
     builder.data[2] = builder.data[1] + area / 4;
     builder.size = area * 3 / 2;
     builder.timestamp_us = stamp;
-    builder.user_opaque = pixels.data.get();
+    auto owner = std::make_unique<window_capture::PlanarFrame>(std::move(pixels));
+    builder.user_opaque = owner.get();
     builder.memory_deleter = release_pixels;
     auto* frame = buildVideoFrame(builder);
     if (!frame) return Delivery::Failed;
-    pixels.data.release();
+    owner.release();
     const int rc = volc_internal::g_video->pushScreenVideoFrame(frame);
     if (rc == kReturnStatusParameterErr) return Delivery::RetryStartup;
     if (rc == 0 || rc == kReturnStatusVideoTimeStampWarning) return Delivery::Sent;
@@ -78,16 +80,20 @@ window_capture::Delivery send_texture(void* image, int width, int height, uint32
 
 bool start_external(const volc_live* live, const window_capture::Source& source) {
     auto* engine = volc_internal::g_video;
-    if (engine->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeExternal) != 0) return false;
+    const int rc = engine->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeExternal);
+    if (rc != 0) {
+        emit(SHARE_EV_CAPTURE_FAILURE, 9, rc);
+        return false;
+    }
     output_size(live->width, live->height);
     if (g_capture.start(source, 0, live->frame_rate, send_texture, emit)) return true;
+    if (g_capture.draining()) return false;
     g_converter = {};
     engine->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeInternal);
     return false;
 }
 
 void stop_external() {
-    g_capture.stop();
     g_converter = {};
     volc_internal::g_video->setVideoSourceType(kStreamIndexScreen, kVideoSourceTypeInternal);
 }
@@ -154,6 +160,10 @@ struct RoomHandler : IRTCRoomEventHandler {
         const LocalVideoStats& v = s.video_stats;
         emit(SHARE_EV_STATS, v.sent_kbitrate, v.encoder_output_frame_rate, v.encoded_frame_width,
              v.encoded_frame_height);
+        const int hevc = v.encoder_output_frame_rate > 0 && v.codec_type != kVideoCodecTypeUnknown
+            ? v.codec_type == kVideoCodecTypeByteVC1 : -1;
+        emit(SHARE_EV_ENCODER, hevc, static_cast<int>(v.video_loss_rate * 100 + 0.5f),
+             v.encoder_output_frame_rate, v.sent_frame_rate);
     }
 } g_room_handler;
 
@@ -221,7 +231,9 @@ IRTCVideoEventHandler* video_handler() { return &g_video_handler; }
 
 void teardown() {
     unhook_windows();
-    const bool custom = g_capture.active();
+    set_cb(nullptr, nullptr, nullptr);
+    const bool custom = g_capture.active() || g_capture.draining();
+    if (!g_capture.stop(volc_live_stop)) return;
     if (custom) stop_external();
     end_own();
     if (g_room) {
@@ -242,7 +254,6 @@ void teardown() {
         timeEndPeriod(1);
         g_timer = false;
     }
-    set_cb(nullptr, nullptr, nullptr);
     release_engine();
 }
 
@@ -318,6 +329,11 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, shar
         if (start_external(live, source)) {
             emit(SHARE_EV_CAPTURE_MODE, 1);
             rc = SHARE_OK;
+            return;
+        }
+        if (g_capture.draining()) {
+            volc_internal::teardown();
+            rc = SHARE_ERR_CAPTURE_TIMEOUT;
             return;
         }
         if (!source.valid()) {

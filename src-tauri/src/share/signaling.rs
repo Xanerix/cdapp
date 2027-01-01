@@ -57,7 +57,19 @@ pub enum Simulcast {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LiveEncoding {
     pub max_bitrate: u64,
+    pub max_bitrate_h265: Option<u64>,
     pub simulcast: Simulcast,
+}
+
+#[cfg(windows)]
+impl LiveEncoding {
+    pub(super) fn bitrate(self, hevc: bool) -> u64 {
+        if hevc {
+            self.max_bitrate_h265.unwrap_or(self.max_bitrate)
+        } else {
+            self.max_bitrate
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +106,10 @@ pub struct ViewerInfo {
 
 #[async_trait::async_trait]
 pub trait ShareSignaling: Send + Sync + 'static {
+    fn agora_region(&self) -> super::region::Region {
+        super::region::Region::Auto
+    }
+
     /// # Errors
     ///
     /// 请求开播或解析房间凭据失败时返回错误。

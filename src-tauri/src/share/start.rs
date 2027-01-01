@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -7,6 +8,22 @@ use crate::error::{AppError, AppResult};
 type Job = Box<dyn FnOnce() + Send>;
 
 static NATIVE: OnceLock<mpsc::UnboundedSender<Job>> = OnceLock::new();
+const READY_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(super) async fn startup<T>(
+    operation: impl Future<Output = AppResult<T>>,
+    ready: impl Future<Output = ()>,
+    message: &'static str,
+) -> AppResult<T> {
+    tokio::pin!(operation);
+    tokio::select! {
+        result = &mut operation => result,
+        signal = tokio::time::timeout(READY_TIMEOUT, ready) => {
+            signal.map_err(|_| AppError::Other(message.into()))?;
+            operation.await
+        }
+    }
+}
 
 struct Pending<T> {
     result: Arc<Mutex<Option<AppResult<T>>>>,
@@ -87,7 +104,6 @@ mod tests {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    use std::time::Duration;
 
     struct Resource(Arc<AtomicBool>);
 
@@ -95,6 +111,67 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::SeqCst);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initialization_and_join_share_one_deadline() {
+        let started = tokio::time::Instant::now();
+        let operation = async {
+            tokio::time::sleep(Duration::from_secs(9)).await;
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            Ok(())
+        };
+        let error = startup(operation, std::future::pending(), "未就绪")
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "未就绪");
+        assert_eq!(started.elapsed(), READY_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joined_viewer_is_no_longer_on_the_startup_timer() {
+        let joined = tokio::sync::Notify::new();
+        let operation = async {
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            joined.notify_one();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(42)
+        };
+        assert_eq!(
+            startup(operation, joined.notified(), "未加入")
+                .await
+                .unwrap(),
+            42
+        );
+    }
+
+    #[tokio::test]
+    async fn a_timeout_reaps_a_late_native_handle_before_restarting() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let old = dropped.clone();
+        let (entered, running) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let task = tokio::spawn(startup(
+            native(move || {
+                let _ = entered.send(());
+                let _ = wait.recv();
+                Ok(Resource(old))
+            }),
+            std::future::pending(),
+            "未就绪",
+        ));
+        running.await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(READY_TIMEOUT).await;
+        assert!(matches!(task.await.unwrap(), Err(AppError::Other(s)) if s == "未就绪"));
+        assert!(!dropped.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        native(move || {
+            assert!(dropped.load(Ordering::SeqCst));
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

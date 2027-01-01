@@ -11,6 +11,14 @@ use super::types::{BridgeError, SourceKind, check, cstr, int};
 use crate::share::fit;
 use crate::share::signaling::{LiveEncoding, Simulcast};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncoderStats {
+    pub hevc: Option<bool>,
+    pub loss_percent: i32,
+    pub encoded_fps: i32,
+    pub sent_fps: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     RoomState(i32),
@@ -23,6 +31,7 @@ pub enum Event {
         height: u32,
     },
     TokenWillExpire,
+    Encoder(EncoderStats),
     Stats {
         kbps: i32,
         fps: i32,
@@ -42,6 +51,27 @@ pub enum Event {
         uid: u32,
         data: Vec<u8>,
     },
+}
+
+fn capture_failure(stage: i32, error: i32, timeout: i32, elapsed: i32) {
+    let phase = match stage {
+        1 => "系统支持",
+        2 => "获取共享源",
+        3 => "创建图形设备",
+        4 => "创建采集会话",
+        5 => "等待首帧",
+        6 => "处理纹理",
+        7 => "提交画面",
+        8 => "上次采集仍在退出",
+        9 => "创建外部视频轨",
+        _ => "未知",
+    };
+    let reason = match timeout {
+        1 => "超时",
+        2 => "超时且提交尚未返回",
+        _ => "失败",
+    };
+    log::warn!("WGC 启动{reason}：{phase}，耗时 {elapsed} ms，状态码 {error:#010x}");
 }
 
 pub(super) fn event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<Event> {
@@ -74,6 +104,48 @@ pub(super) fn event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<Event> 
                 "厂商 SDK"
             };
             log::info!("屏幕共享采集方式：{mode}");
+            return None;
+        }
+        11 => Event::Encoder(EncoderStats {
+            hevc: matches!(a, 0 | 1).then_some(a == 1),
+            loss_percent: b,
+            encoded_fps: c,
+            sent_fps: d,
+        }),
+        12 => {
+            capture_failure(a, b, c, d);
+            return None;
+        }
+        13 if b == 4 => {
+            log::warn!("WGC 重建图形设备：设备失效，状态码 {c:#010x}");
+            return None;
+        }
+        13 => {
+            let reason = match b {
+                1 => "独立采样与缓存不一致",
+                2 => "恢复后未取得画面",
+                3 => "帧尺寸无效",
+                _ => "未知",
+            };
+            log::warn!("WGC 重建采集会话：{reason}，有效帧间隔 {a} ms");
+            return None;
+        }
+        14 => {
+            log::info!(
+                "WGC 推帧延迟：间隔 {a} ms，提交耗时 {b} ms，复用画面 {}",
+                c != 0
+            );
+            return None;
+        }
+        15 => {
+            log::info!("声网推流连接状态 {a}，原因码 {b}");
+            return None;
+        }
+        16 if a > 0 => {
+            let fps = f64::from(b) * 1000.0 / f64::from(a);
+            log::info!(
+                "WGC 采集统计：{a} ms 内提交新帧 {b}（{fps:.1} fps），复用 {c} 帧，最长提交间隔 {d} ms"
+            );
             return None;
         }
         _ => return None,
@@ -130,6 +202,7 @@ unsafe extern "C" fn on_data(
 
 pub struct LiveParams<'a> {
     pub app_id: &'a str,
+    pub agora_china: bool,
     pub room: &'a str,
     pub uid: &'a str,
     pub token: &'a str,
@@ -210,6 +283,7 @@ impl Live {
                 ),
                 Vendor::Agora => agora_ffi::agora_live_start(
                     &raw const raw,
+                    i32::from(p.agora_china),
                     on_event,
                     Some(on_peer),
                     Some(on_data),
@@ -230,6 +304,10 @@ impl Live {
         self.vendor
     }
 
+    pub(in crate::share) fn agora_connected() -> bool {
+        unsafe { agora_ffi::agora_live_connected() != 0 }
+    }
+
     #[allow(clippy::missing_errors_doc)]
     pub fn publish(&self) -> Result<(), BridgeError> {
         let mut sdk = 0i32;
@@ -248,11 +326,12 @@ impl Live {
         size: (u32, u32),
         frame_rate: u32,
         encoding: LiveEncoding,
+        hevc: bool,
     ) -> Result<(), BridgeError> {
         let mut sdk = 0i32;
         let (width, height) = (int(size.0), int(size.1));
         let fps = int(frame_rate);
-        let kbps = int(fit::kbps(encoding.max_bitrate));
+        let kbps = int(fit::kbps(encoding.bitrate(hevc)));
         let rc = unsafe {
             match self.vendor {
                 Vendor::Volc => volc_ffi::volc_encoder(width, height, fps, kbps, &raw mut sdk),

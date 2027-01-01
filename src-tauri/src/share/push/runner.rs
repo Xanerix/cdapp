@@ -123,7 +123,7 @@ async fn live(
     log::info!(
         "屏幕共享已发布：{width}x{height} {} 帧 {} kbps",
         req.tier.frame_rate,
-        fit::kbps(push.encoding.max_bitrate)
+        fit::kbps(push.encoding.bitrate(push.hevc))
     );
     sink(ShareEvent::Live {
         width,
@@ -236,6 +236,7 @@ async fn on_event(
 ) -> AppResult<bool> {
     match e {
         Some(Event::TokenWillExpire) => return Ok(true),
+        Some(Event::Encoder(stats)) => push.encoder_stats(req.tier.frame_rate, stats).await,
         Some(Event::SizeChanged { .. }) => {
             let next = fit::fit(req.tier.resolution, push.read_source(req));
             if next != push.size {

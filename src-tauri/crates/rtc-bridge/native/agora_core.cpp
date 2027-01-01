@@ -1,4 +1,7 @@
 #include "agora_internal.h"
+#include "window_capture.h"
+
+#include <cstring>
 
 using namespace agora;
 using namespace agora::rtc;
@@ -15,6 +18,12 @@ ReleaseFn g_release = nullptr;
 
 char g_engine_app_id[128] = {0};
 char g_log_file[MAX_PATH * 3] = {0};
+
+const char* base_name(const char* s) {
+    if (!s) return "";
+    const char* p = strrchr(s, '\\');
+    return p ? p + 1 : s;
+}
 
 void release_engine_now() {
     if (!agora_internal::g_engine) return;
@@ -53,7 +62,38 @@ bool parse_uid(const char* s, uid_t* out) {
     return true;
 }
 
-int32_t ensure_engine(const char* app_id, int* raw) {
+bool find_display_id(const window_capture::Source& source, const rtc::Rectangle& rect, int64_t* out_id) {
+    const ::SIZE thumb_sz = {1, 1};
+    IScreenCaptureSourceList* list = g_engine->getScreenCaptureSources(thumb_sz, thumb_sz, true);
+    if (!list) return false;
+    int best_rank = 99;
+    int64_t best_id = 0;
+    char device[128]{};
+    WideCharToMultiByte(CP_UTF8, 0, source.device, -1, device, sizeof device, nullptr, nullptr);
+    const unsigned int n = list->getCount();
+    for (unsigned int i = 0; i < n; i++) {
+        ScreenCaptureSourceInfo info = list->getSourceInfo(i);
+        if (info.type != ScreenCaptureSourceType_Screen) continue;
+        int rank = 99;
+        if (info.sourceId == reinterpret_cast<int64_t>(source.monitor)) {
+            rank = 1;
+        } else if (device[0] && _stricmp(base_name(info.sourceName), base_name(device)) == 0) {
+            rank = 2;
+        } else if (info.position.x == rect.x && info.position.y == rect.y &&
+                   info.position.width == rect.width && info.position.height == rect.height) {
+            rank = 3;
+        }
+        if (rank < best_rank) {
+            best_rank = rank;
+            best_id = info.sourceId;
+        }
+    }
+    list->release();
+    *out_id = best_id;
+    return best_rank < 99;
+}
+
+int32_t ensure_engine(const char* app_id, int* raw, bool china) {
     if (!app_id || !*app_id || lstrlenA(app_id) >= static_cast<int>(sizeof g_engine_app_id)) {
         return SHARE_ERR_ENGINE;
     }
@@ -66,6 +106,7 @@ int32_t ensure_engine(const char* app_id, int* raw) {
     g_engine = static_cast<IRtcEngineEx*>(g_create());
     RtcEngineContext ctx;
     ctx.appId = app_id;
+    if (china) ctx.areaCode = AREA_CODE_CN;
     ctx.eventHandler = init_handler();
     ctx.channelProfile = CHANNEL_PROFILE_LIVE_BROADCASTING;
     if (g_log_file[0]) {

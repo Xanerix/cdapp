@@ -32,6 +32,19 @@ beforeEach(() => {
   nextError = null;
 });
 
+test("KOOK 声网接入区域区分自动选择和跟随系统语言", async () => {
+  await api.kookAgoraRegion();
+  await api.setKookAgoraRegion("china");
+  await api.setKookAgoraRegion("auto");
+  await api.setKookAgoraRegion(null);
+  expect(calls.map((c) => [c.cmd, c.args])).toEqual([
+    ["kook_agora_region", undefined],
+    ["set_kook_agora_region", { region: "china" }],
+    ["set_kook_agora_region", { region: "auto" }],
+    ["set_kook_agora_region", { region: null }],
+  ]);
+});
+
 test("setActivePlatform 与 shareTelemetry 按约定命名透传命令", async () => {
   await api.setActivePlatform("oopz");
   await api.shareTelemetry();

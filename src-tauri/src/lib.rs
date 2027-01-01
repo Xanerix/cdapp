@@ -212,6 +212,8 @@ pub fn run() {
             commands::sayings,
             commands::sound_sync,
             commands::denoise_sync,
+            commands::kook_agora_region,
+            commands::set_kook_agora_region,
             commands::share_sdk_sync,
             commands::share_telemetry,
             #[cfg(windows)]

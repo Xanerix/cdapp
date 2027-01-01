@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::bridge::{SourceKind, Vendor};
+use super::super::bridge::{Event, SourceKind, Vendor};
 use super::super::signaling::{LiveEncoding, ShareSignaling, Tier};
-use super::driver::{Push, STOP_REMOTE_TIMEOUT, fetch_renew_token, stop_remote};
+use super::driver::{Push, STOP_REMOTE_TIMEOUT, fetch_renew_token, stop_remote, wait_ready};
 use super::{Control, Request, Session, ShareEvent};
 use crate::error::{AppError, AppResult};
 
@@ -213,6 +213,97 @@ fn sample_request() -> Request {
         audio: false,
         vendor: Vendor::Agora,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_join_callback_requires_confirmation_of_the_push_channel() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tx.send(Event::FirstFrame {
+        width: 1920,
+        height: 1080,
+    })
+    .unwrap();
+    tx.send(Event::PeerJoined("42".into())).unwrap();
+    tx.send(Event::Paused(true)).unwrap();
+    let started = tokio::time::Instant::now();
+    let mut stage = "";
+    let mut queries = 0;
+    let (size, paused, early) = wait_ready(
+        &sample_request(),
+        Vendor::Agora,
+        &mut rx,
+        &mut stage,
+        || {
+            queries += 1;
+            std::future::ready(Ok(queries == 2))
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(started.elapsed(), Duration::from_secs(6));
+    assert_eq!(size, (1920, 1080));
+    assert!(paused);
+    assert_eq!(early, [Event::PeerJoined("42".into())]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn never_publish_without_both_a_join_and_a_frame() {
+    for (vendor, event, expected) in [
+        (Vendor::Agora, Event::RoomState(0), "等待采集首帧"),
+        (
+            Vendor::Agora,
+            Event::FirstFrame {
+                width: 960,
+                height: 540,
+            },
+            "等待进入分享房间",
+        ),
+        (
+            Vendor::Volc,
+            Event::FirstFrame {
+                width: 960,
+                height: 540,
+            },
+            "等待进入分享房间",
+        ),
+    ] {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(event).unwrap();
+        let mut stage = "";
+        let result = super::super::start::startup(
+            wait_ready(&sample_request(), vendor, &mut rx, &mut stage, || {
+                assert_eq!(vendor, Vendor::Agora);
+                std::future::ready(Ok(false))
+            }),
+            std::future::pending(),
+            "屏幕共享启动超时",
+        )
+        .await;
+        assert_eq!(result.unwrap_err().to_string(), "屏幕共享启动超时");
+        assert_eq!(stage, expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn room_rejection_takes_precedence_over_the_state_check() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tx.send(Event::FirstFrame {
+        width: 1920,
+        height: 1080,
+    })
+    .unwrap();
+    tx.send(Event::RoomState(-10009)).unwrap();
+    let mut stage = "";
+    let err = wait_ready(
+        &sample_request(),
+        Vendor::Agora,
+        &mut rx,
+        &mut stage,
+        || async { panic!("入房已被拒绝") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.to_string(), "进入分享房间失败：-10009");
 }
 
 #[test]

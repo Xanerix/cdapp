@@ -43,6 +43,10 @@ fn parse_encoding(v: &Value, missing: &str) -> AppResult<LiveEncoding> {
         .ok_or_else(|| AppError::Format(missing.into()))?;
     Ok(LiveEncoding {
         max_bitrate,
+        max_bitrate_h265: v
+            .get("max_bitrate_h265")
+            .and_then(Value::as_u64)
+            .filter(|bps| (1000..=max_bitrate).contains(bps)),
         simulcast: medium_layer(v).unwrap_or(Simulcast::Disabled),
     })
 }
@@ -229,6 +233,10 @@ impl Api {
 
 #[async_trait::async_trait]
 impl ShareSignaling for Api {
+    fn agora_region(&self) -> crate::share::region::Region {
+        crate::share::region::load().effective()
+    }
+
     async fn start_live(
         &self,
         channel_id: &str,
@@ -298,6 +306,7 @@ mod tests {
         let mut data = json!({"vendor":"agora","max_bitrate":2_850_000});
         let single = LiveEncoding {
             max_bitrate: 2_850_000,
+            max_bitrate_h265: None,
             simulcast: Simulcast::Disabled,
         };
         assert_eq!(parse_live(&data).unwrap().encoding, single);
@@ -316,6 +325,22 @@ mod tests {
     }
 
     #[test]
+    fn invalid_hevc_limits_leave_the_main_bitrate_unchanged() {
+        let mut data = json!({"max_bitrate":5_950_000});
+        for invalid in [
+            Value::Null,
+            json!(-1),
+            json!(0),
+            json!(999),
+            json!("4760000"),
+            json!(5_950_001),
+        ] {
+            data["max_bitrate_h265"] = invalid;
+            assert_eq!(parse_encoding(&data, "").unwrap().max_bitrate_h265, None);
+        }
+    }
+
+    #[test]
     fn parses_go_live() {
         let v = json!({
             "vendor": "volc", "gateway_url": "", "max_bitrate": 2_850_000, "max_bitrate_h265": 2_280_000,
@@ -326,6 +351,7 @@ mod tests {
         let l = parse_live(&v).unwrap();
         assert_eq!(l.vendor, "volc");
         assert_eq!(l.encoding.max_bitrate, 2_850_000);
+        assert_eq!(l.encoding.max_bitrate_h265, Some(2_280_000));
         let o = l.options.unwrap();
         assert_eq!(
             (o.app_id.as_str(), o.channel_name.as_str(), o.token.as_str()),

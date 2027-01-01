@@ -27,6 +27,8 @@
           "sayings",
           "sound_sync",
           "denoise_sync",
+          "kook_agora_region",
+          "set_kook_agora_region",
           "share_sdk_sync",
           "share_telemetry",
           "share_preview_open",

@@ -2,7 +2,7 @@
 #include "window_capture.h"
 
 #include <cstdio>
-#include <cstring>
+#include <mutex>
 
 using namespace agora;
 using namespace agora::rtc;
@@ -13,6 +13,7 @@ namespace {
 char g_push_token[1024] = {0};
 char g_push_channel[256] = {0};
 uid_t g_push_uid = 0;
+std::mutex g_push_lifecycle;
 window_capture::Session g_capture;
 bool g_capturing = false;
 bool g_paused = false;
@@ -67,6 +68,8 @@ void handle_local_video_stats(VIDEO_SOURCE_TYPE source, const LocalVideoStats& s
     InterlockedExchange(&agora_internal::g_push_kbps, static_cast<LONG>(s.sentBitrate));
     InterlockedExchange(&agora_internal::g_push_fps, static_cast<LONG>(s.encoderOutputFrameRate));
     pemit(SHARE_EV_STATS, s.sentBitrate, s.encoderOutputFrameRate, s.encodedFrameWidth, s.encodedFrameHeight);
+    const int hevc = s.encoderOutputFrameRate > 0 && s.codecType != VIDEO_CODEC_NONE ? s.codecType == VIDEO_CODEC_H265 : -1;
+    pemit(SHARE_EV_ENCODER, hevc, s.txPacketLossRate, s.encoderOutputFrameRate, s.sentFrameRate);
 }
 
 struct InitHandler : IRtcEngineEventHandler {
@@ -103,6 +106,7 @@ struct PushHandler : IRtcEngineEventHandler {
         handle_local_video_stats(source, s);
     }
     void onConnectionStateChanged(CONNECTION_STATE_TYPE state, CONNECTION_CHANGED_REASON_TYPE reason) override {
+        pemit(SHARE_EV_CONNECTION, state, reason);
         if (state == CONNECTION_STATE_FAILED) pemit(SHARE_EV_ROOM_STATE, -10000 - static_cast<int32_t>(reason));
     }
 } g_push_handler;
@@ -133,19 +137,26 @@ window_capture::Delivery send_texture(void* texture, int width, int height, uint
 }
 
 bool start_external(const window_capture::Source& source, int fps) {
-    if (!agora_internal::g_media) return false;
-    g_video_track = agora_internal::g_engine->createCustomVideoTrack();
-    if (g_video_track == agora_internal::kInvalidTrack) return false;
-    if (g_capture.start(source, g_video_track, fps, send_texture, pemit)) return true;
+    if (agora_internal::g_media) g_video_track = agora_internal::g_engine->createCustomVideoTrack();
+    if (g_video_track == agora_internal::kInvalidTrack) {
+        pemit(SHARE_EV_CAPTURE_FAILURE, 9);
+        return false;
+    }
+    ReleaseSRWLockExclusive(&agora_internal::g_lock);
+    const bool started = g_capture.start(source, g_video_track, fps, send_texture, pemit);
+    AcquireSRWLockExclusive(&agora_internal::g_lock);
+    if (started) return true;
+    if (g_capture.draining()) return false;
     agora_internal::g_engine->destroyCustomVideoTrack(g_video_track);
     g_video_track = agora_internal::kInvalidTrack;
     return false;
 }
 
 void stop_push() {
-    g_capture.stop();
-    agora_internal::stop_preview(true);
     set_push_cb(nullptr, nullptr, nullptr, nullptr);
+    if (g_video_track != agora_internal::kInvalidTrack) g_capturing = false;
+    if (!g_capture.stop(agora_live_stop)) return;
+    agora_internal::stop_preview(true);
     if (agora_internal::g_engine) {
         if (g_video_track != agora_internal::kInvalidTrack)
             agora_internal::g_engine->destroyCustomVideoTrack(g_video_track);
@@ -171,43 +182,6 @@ void stop_push() {
     agora_internal::release_if_idle();
 }
 
-const char* base_name(const char* s) {
-    if (!s) return "";
-    const char* p = strrchr(s, '\\');
-    return p ? p + 1 : s;
-}
-
-bool find_display_id(const window_capture::Source& source, const rtc::Rectangle& rect, int64_t* out_id) {
-    const ::SIZE thumb_sz = {1, 1};
-    IScreenCaptureSourceList* list = agora_internal::g_engine->getScreenCaptureSources(thumb_sz, thumb_sz, true);
-    if (!list) return false;
-    int best_rank = 99;
-    int64_t best_id = 0;
-    char device[128]{};
-    WideCharToMultiByte(CP_UTF8, 0, source.device, -1, device, sizeof device, nullptr, nullptr);
-    const unsigned int n = list->getCount();
-    for (unsigned int i = 0; i < n; i++) {
-        ScreenCaptureSourceInfo info = list->getSourceInfo(i);
-        if (info.type != ScreenCaptureSourceType_Screen) continue;
-        int rank = 99;
-        if (info.sourceId == reinterpret_cast<int64_t>(source.monitor)) {
-            rank = 1;
-        } else if (device[0] && _stricmp(base_name(info.sourceName), base_name(device)) == 0) {
-            rank = 2;
-        } else if (info.position.x == rect.x && info.position.y == rect.y &&
-                   info.position.width == rect.width && info.position.height == rect.height) {
-            rank = 3;
-        }
-        if (rank < best_rank) {
-            best_rank = rank;
-            best_id = info.sourceId;
-        }
-    }
-    list->release();
-    *out_id = best_id;
-    return best_rank < 99;
-}
-
 int start_internal(const window_capture::Source& source, int& raw) {
     auto* engine = agora_internal::g_engine;
     if (source.window) {
@@ -220,7 +194,7 @@ int start_internal(const window_capture::Source& source, int& raw) {
     const RECT& r = info.rcMonitor;
     rtc::Rectangle rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
     int64_t display_id = 0;
-    const bool found = find_display_id(source, rect, &display_id);
+    const bool found = agora_internal::find_display_id(source, rect, &display_id);
     MONITORINFOEXW current{};
     if (!source.monitor_info(current) || !EqualRect(&r, &current.rcMonitor)) return SHARE_ERR_SOURCE;
     raw = found ? engine->startScreenCaptureByDisplayId(display_id, {}, g_cap)
@@ -240,13 +214,14 @@ IRtcEngineEventHandler* init_handler() { return &g_init_handler; }
 
 }
 
-extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, share_peer_fn peer_cb,
+extern "C" int32_t agora_live_start(const volc_live* live, int32_t china, volc_event_fn cb, share_peer_fn peer_cb,
                                     agora_voice_data_fn data_cb, void* user, int32_t* sdk_rc) {
     int32_t rc = SHARE_OK;
     int raw = 0;
-    AcquireSRWLockExclusive(&agora_internal::g_lock);
     uid_t uid = 0;
     const window_capture::Source source(live->source_kind, live->source_id, live->window_owner);
+    std::lock_guard guard(g_push_lifecycle);
+    AcquireSRWLockExclusive(&agora_internal::g_lock);
     if (agora_internal::g_pushing) {
         rc = SHARE_ERR_STATE;
     } else if (!agora_internal::parse_uid(live->uid, &uid) || !source.valid()) {
@@ -257,7 +232,7 @@ extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, sha
         g_push_stream_ready = false;
         agora_internal::copy_str(g_push_token, sizeof g_push_token, live->token);
         agora_internal::copy_str(g_push_channel, sizeof g_push_channel, live->room);
-        rc = agora_internal::ensure_engine(live->app_id, &raw);
+        rc = agora_internal::ensure_engine(live->app_id, &raw, china != 0);
         if (rc != SHARE_OK) {
             stop_push();
         } else {
@@ -294,7 +269,8 @@ extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, sha
                 g_cap.highLightColor = 0xFFFFD700;
                 g_cap.highLightWidth = 5;
                 const bool external = start_external(source, live->frame_rate);
-                if (!external) rc = start_internal(source, raw);
+                if (g_capture.draining()) rc = SHARE_ERR_CAPTURE_TIMEOUT;
+                else if (!external) rc = start_internal(source, raw);
                 if (rc != SHARE_OK) {
                     stop_push();
                 } else {
@@ -309,11 +285,19 @@ extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, sha
     return rc;
 }
 
+extern "C" int32_t agora_live_connected(void) {
+    AcquireSRWLockShared(&agora_internal::g_lock);
+    const bool connected = agora_internal::g_engine && agora_internal::g_pushing &&
+        agora_internal::g_engine->getConnectionStateEx(push_conn()) == CONNECTION_STATE_CONNECTED;
+    ReleaseSRWLockShared(&agora_internal::g_lock);
+    return connected;
+}
+
 extern "C" int32_t agora_publish(int32_t* sdk_rc) {
     int32_t rc = SHARE_ERR_STATE;
     int raw = 0;
     AcquireSRWLockExclusive(&agora_internal::g_lock);
-    if (agora_internal::g_engine && agora_internal::g_pushing) {
+    if (agora_internal::g_engine && agora_internal::g_pushing && g_capturing) {
         ChannelMediaOptions o;
         o.publishScreenTrack = g_video_track == agora_internal::kInvalidTrack;
         if (g_video_track != agora_internal::kInvalidTrack) {
@@ -380,6 +364,7 @@ extern "C" int32_t agora_token(const char* token, int32_t* sdk_rc) {
 }
 
 extern "C" void agora_live_stop(void) {
+    std::lock_guard guard(g_push_lifecycle);
     AcquireSRWLockExclusive(&agora_internal::g_lock);
     if (agora_internal::g_pushing) stop_push();
     ReleaseSRWLockExclusive(&agora_internal::g_lock);

@@ -48,6 +48,7 @@ pub mod ffi {
         pub fn agora_log(file: *const c_char);
         pub fn agora_watch_start(
             watch: *const RawWatch,
+            china: i32,
             cb: EventFn,
             frame: FrameFn,
             peer_cb: Option<PeerFn>,
@@ -62,6 +63,7 @@ pub mod ffi {
         pub fn agora_watch_stop();
         pub fn agora_live_start(
             live: *const RawLive,
+            china: i32,
             cb: EventFn,
             peer_cb: Option<PeerFn>,
             data_cb: Option<VoiceDataFn>,
@@ -69,6 +71,7 @@ pub mod ffi {
             sdk_rc: *mut i32,
         ) -> i32;
         pub fn agora_publish(sdk_rc: *mut i32) -> i32;
+        pub fn agora_live_connected() -> i32;
         pub fn agora_encoder(
             width: i32,
             height: i32,

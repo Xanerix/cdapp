@@ -7,6 +7,8 @@
 #include "IAgoraRtcEngineEx.h"
 #include "IAgoraMediaEngine.h"
 
+namespace window_capture { struct Source; }
+
 namespace agora_internal {
 
 inline constexpr agora::rtc::track_id_t kInvalidTrack = 0xFFFFFFFFu;
@@ -35,7 +37,8 @@ extern volatile LONGLONG g_v_pcm_out;
 
 void copy_str(char* dst, size_t cap, const char* src);
 bool parse_uid(const char* s, agora::rtc::uid_t* out);
-int32_t ensure_engine(const char* app_id, int* raw);
+bool find_display_id(const window_capture::Source& source, const agora::rtc::Rectangle& rect, int64_t* out_id);
+int32_t ensure_engine(const char* app_id, int* raw, bool china = false);
 void release_if_idle();
 
 inline bool is_screen(agora::rtc::VIDEO_SOURCE_TYPE source) {

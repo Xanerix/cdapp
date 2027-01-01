@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -15,7 +14,6 @@ use super::viewers::{
 use super::{Control, Request, StateSink, Volume, WatchState};
 use crate::error::{AppError, AppResult};
 
-const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RESUMES: u32 = 3;
 
 #[allow(clippy::too_many_arguments)]
@@ -150,6 +148,9 @@ async fn watch_once(
     };
     let r = req.clone();
     let level = volume.load(std::sync::atomic::Ordering::Relaxed);
+    let agora_china = vendor == Vendor::Agora
+        && !own
+        && signaling.agora_region() == crate::share::region::Region::China;
     let start = super::super::start::native(move || {
         let sink = WatchSink {
             event: Box::new(on_event),
@@ -165,6 +166,7 @@ async fn watch_once(
             vendor,
             &WatchParams {
                 app_id: &v.app_id,
+                agora_china,
                 room: &v.channel_name,
                 uid: rtc_uid,
                 token: &v.token,
@@ -175,12 +177,10 @@ async fn watch_once(
         )
         .map_err(|e| AppError::Other(e.to_string()))
     });
-    let watch = super::super::push::until_voice_ends(voice, start).await?;
-    *held = Some(watch);
-
-    let result = async {
-        let deadline = tokio::time::sleep(JOIN_TIMEOUT);
-        tokio::pin!(deadline);
+    let ready = tokio::sync::Notify::new();
+    let watch = async {
+        let watch = super::super::push::until_voice_ends(voice, start).await?;
+        *held = Some(watch);
         let mut joined = false;
         let mut refresh = tokio::time::interval(REFRESH_EVERY);
         refresh.tick().await;
@@ -199,7 +199,6 @@ async fn watch_once(
         loop {
             tokio::select! {
                 () = &mut *voice => return Err(AppError::Other("已退出语音频道".into())),
-                () = &mut deadline, if !joined => return Err(AppError::Other("进入分享房间超时".into())),
                 _ = refresh.tick() => renew(signaling.as_ref(), req, held).await?,
                 (list, limit) = resolver.next() => {
                     state(WatchState::Viewers { viewers: list, limit });
@@ -314,6 +313,7 @@ async fn watch_once(
                         }
                         if !joined {
                             joined = true;
+                            ready.notify_one();
                             log::info!("已进入分享房间");
                             show_ready();
                         }
@@ -453,8 +453,8 @@ async fn watch_once(
                 },
             }
         }
-    }
-    .await;
+    };
+    let result = super::super::start::startup(watch, ready.notified(), "进入分享房间超时").await;
     drop(forward);
     result
 }

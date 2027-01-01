@@ -80,6 +80,9 @@
 .st-nav-line { height: 1px; margin: 8px 12px; background: var(--c-line); }
 .st-main { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; }
 .st-page { width: min(var(--st-w), 100% - var(--st-left) - 20px); margin-left: var(--st-left); padding: 44px 0 64px; }
+.app.titled .st-main, .app.titled .st-nav { top: 36px; }
+.app.titled .st-nav { padding-top: 12px; }
+.app.titled .st-page { padding-top: 8px; }
 .st-section, .st-profile { animation: st-in 0.16s ease-out; }
 @keyframes st-in { from { opacity: 0; transform: translateY(4px); } }
 .st-header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: -8px 0 8px; padding: 8px 0; background: var(--c-app-solid); }

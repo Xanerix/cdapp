@@ -16,6 +16,7 @@ use crate::error::AppResult;
 use crate::platform::Platform;
 #[cfg(windows)]
 use crate::share::bridge::{Source, SourceKind};
+use crate::share::region::{self, Preference, Region};
 
 #[cfg(windows)]
 mod pip;
@@ -36,6 +37,16 @@ pub use watch::WatchState;
 pub enum ShareSdk {
     Ready { version: String },
     Unavailable { message: String },
+}
+
+#[tauri::command]
+pub async fn kook_agora_region() -> AppResult<Preference> {
+    Ok(region::load())
+}
+
+#[tauri::command]
+pub async fn set_kook_agora_region(region: Option<Region>) -> AppResult<Preference> {
+    region::save(region)
 }
 
 #[tauri::command]

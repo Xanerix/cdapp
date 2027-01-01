@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <memory>
+#include <thread>
 #include <windows.h>
 #include <sdkddkver.h>
 
@@ -13,8 +14,10 @@
 namespace window_capture {
 
 enum class Delivery { Sent, RetryStartup, Failed };
+enum class TextureMode { Shared, Local };
 using SendTexture = Delivery (*)(void*, int, int, uint32_t);
 using WindowEvent = void (*)(int32_t, int32_t, int32_t, int32_t, int32_t);
+using Cleanup = void (*)();
 
 struct Source {
     HWND window = nullptr;
@@ -29,15 +32,20 @@ struct Source {
 
 class Session {
     struct Capture;
-    std::unique_ptr<Capture> current;
+    std::shared_ptr<Capture> current;
+    std::weak_ptr<Capture> retired;
+    std::thread worker;
+    TextureMode mode;
 
 public:
-    Session();
+    explicit Session(TextureMode mode = TextureMode::Shared);
     ~Session();
     bool start(const Source& source, uint32_t track, int fps, SendTexture send, WindowEvent event);
     void set_rate(int fps);
-    void stop();
-    bool active() const { return current != nullptr; }
+    bool stop(Cleanup drained = nullptr);
+    bool cancelled() const;
+    bool active() const { return worker.joinable(); }
+    bool draining() const { return current && !active(); }
 };
 
 }
