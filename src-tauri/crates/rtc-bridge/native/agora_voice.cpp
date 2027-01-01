@@ -102,23 +102,7 @@ struct VoiceHandler : IRtcEngineEventHandler {
 
 struct AudioObserver : IAudioFrameObserver {
     bool onRecordAudioFrame(const char*, AudioFrame&) override { return true; }
-    bool onPlaybackAudioFrame(const char* channelId, AudioFrame& audioFrame) override {
-        if (InterlockedCompareExchange(&g_voice_active_flag, 0, 0) == 0 || !channelId || !audioFrame.buffer ||
-            audioFrame.samplesPerChannel <= 0 || audioFrame.channels <= 0 || audioFrame.bytesPerSample <= 0) {
-            return true;
-        }
-        bool match = false;
-        AcquireSRWLockShared(&g_vcb_lock);
-        match = lstrcmpA(channelId, g_voice_cb_channel) == 0;
-        ReleaseSRWLockShared(&g_vcb_lock);
-        if (match) {
-            const size_t bytes = static_cast<size_t>(audioFrame.samplesPerChannel) *
-                                 static_cast<size_t>(audioFrame.channels) *
-                                 static_cast<size_t>(audioFrame.bytesPerSample);
-            SecureZeroMemory(audioFrame.buffer, bytes);
-        }
-        return true;
-    }
+    bool onPlaybackAudioFrame(const char*, AudioFrame&) override { return true; }
     bool onMixedAudioFrame(const char*, AudioFrame&) override { return true; }
     bool onEarMonitoringAudioFrame(AudioFrame&) override { return true; }
     bool onPlaybackAudioFrameBeforeMixing(const char* channelId, rtc::uid_t uid, AudioFrame& audioFrame) override {
@@ -137,10 +121,10 @@ struct AudioObserver : IAudioFrameObserver {
         return true;
     }
     int getObservedAudioFramePosition() override {
-        return AUDIO_FRAME_POSITION_PLAYBACK | AUDIO_FRAME_POSITION_BEFORE_MIXING;
+        return AUDIO_FRAME_POSITION_BEFORE_MIXING;
     }
     AudioParams getPlaybackAudioParams() override {
-        return AudioParams(48000, 1, RAW_AUDIO_FRAME_OP_MODE_READ_WRITE, 480);
+        return AudioParams(48000, 1, RAW_AUDIO_FRAME_OP_MODE_READ_ONLY, 480);
     }
     AudioParams getRecordAudioParams() override {
         return AudioParams(48000, 1, RAW_AUDIO_FRAME_OP_MODE_READ_ONLY, 480);
@@ -220,8 +204,6 @@ extern "C" int32_t agora_voice_join(const agora_voice* cfg, volc_event_fn cb, ag
             stop_voice();
         } else {
             agora_internal::g_engine->enableAudio();
-            agora_internal::g_engine->setPlaybackAudioFrameParameters(48000, 1, RAW_AUDIO_FRAME_OP_MODE_READ_WRITE,
-                                                                      480);
             agora_internal::g_engine->setPlaybackAudioFrameBeforeMixingParameters(48000, 1, 480);
             if (!agora_internal::g_media) {
                 stop_voice();
@@ -254,7 +236,7 @@ extern "C" int32_t agora_voice_join(const agora_voice* cfg, volc_event_fn cb, ag
                         o.publishScreenTrack = false;
                         o.publishCustomAudioTrack = true;
                         o.publishCustomAudioTrackId = static_cast<int>(g_voice_track);
-                        o.enableAudioRecordingOrPlayout = true;
+                        o.enableAudioRecordingOrPlayout = false;
                         raw = agora_internal::g_engine->joinChannelEx(g_voice_token, voice_conn(), o, &g_voice_handler);
                         if (raw != 0) {
                             cleanup_voice(false);

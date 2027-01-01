@@ -1,5 +1,3 @@
-use std::sync::OnceLock;
-
 use tauri::{AppHandle, Manager};
 use url::Url;
 
@@ -112,7 +110,7 @@ pub(super) fn serve_request(path: &str, dark: bool) -> tauri::http::Response<Vec
             .header("Content-Type", "application/javascript; charset=utf-8")
             .header("Cache-Control", "no-store")
             .header("X-Content-Type-Options", "nosniff")
-            .body(captcha_js().as_bytes().to_vec())
+            .body(include_bytes!("../../../../src/webviews/oopzCaptcha.js").to_vec())
             .unwrap_or_default(),
         _ => tauri::http::Response::builder()
             .status(404)
@@ -147,7 +145,7 @@ fn build_html(dark: bool) -> String {
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>人机验证</title>
 <link rel="stylesheet" href="/captcha.css">
-<script src="/captcha.js" defer></script>
+<script src="/captcha.js" defer data-app-id="{APP_ID}" data-callback-url="https://{CALLBACK_HOST}/"></script>
 </head>
 <body>
 <div class="captcha-loading" id="captcha-loading" role="status" aria-live="polite">
@@ -157,91 +155,6 @@ fn build_html(dark: bool) -> String {
 </body>
 </html>"#
     )
-}
-
-fn captcha_js() -> &'static str {
-    static JS: OnceLock<String> = OnceLock::new();
-    JS.get_or_init(|| {
-        format!(
-            r#"(function () {{
-  var finished = false;
-  var dark = document.documentElement.dataset.theme === "dark";
-  var loading = document.getElementById("captcha-loading");
-  function finish(url) {{
-    if (finished) return;
-    finished = true;
-    window.location.replace(url);
-  }}
-  function fail() {{
-    finish("https://{CALLBACK_HOST}/?ret=1");
-  }}
-  function cancel() {{
-    finish("https://{CALLBACK_HOST}/?ret=2");
-  }}
-  function hideLoading() {{
-    if (loading) loading.classList.add("hidden");
-  }}
-  function callback(res) {{
-    if (!res) {{
-      fail();
-      return;
-    }}
-    if (res.ret === 0) {{
-      var t = encodeURIComponent(res.ticket || "");
-      var r = encodeURIComponent(res.randstr || "");
-      finish("https://{CALLBACK_HOST}/?ret=0&ticket=" + t + "&randStr=" + r);
-      return;
-    }}
-    if (res.ret === 2) {{
-      cancel();
-      return;
-    }}
-    fail();
-  }}
-  window.addEventListener("keydown", function (e) {{
-    if (e.key === "Escape") {{
-      e.preventDefault();
-      cancel();
-    }}
-  }});
-  function watchIframe() {{
-    if (!document.body || typeof MutationObserver !== "function") return;
-    var obs = new MutationObserver(function () {{
-      var frame = document.querySelector("iframe");
-      if (!frame) return;
-      obs.disconnect();
-      frame.addEventListener("load", hideLoading, {{ once: true }});
-      frame.addEventListener("error", fail, {{ once: true }});
-    }});
-    obs.observe(document.body, {{ childList: true, subtree: true }});
-  }}
-  function start() {{
-    if (typeof TencentCaptcha !== "function") {{
-      fail();
-      return;
-    }}
-    watchIframe();
-    try {{
-      var captcha = new TencentCaptcha("{APP_ID}", callback, {{
-        type: "embed",
-        enableDarkMode: dark ? "force" : false,
-        needFeedBack: false
-      }});
-      captcha.show();
-    }} catch (_) {{
-      fail();
-    }}
-  }}
-  var sdk = document.createElement("script");
-  sdk.src = "https://turing.captcha.qcloud.com/TJCaptcha.js";
-  sdk.async = true;
-  sdk.addEventListener("load", start, {{ once: true }});
-  sdk.addEventListener("error", fail, {{ once: true }});
-  document.head.appendChild(sdk);
-}})();
-"#
-        )
-    })
 }
 
 #[must_use]
